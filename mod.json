@@ -5,9 +5,9 @@
   },
   "id": "halefer0.ai-player",
   "name": "AI Player",
-  "version": "v0.9.2",
+  "version": "v1.0.0",
   "developer": "Halefer0",
-  "description": "Separated AI companion spawn and range-aware Cube gap-jump timing.",
+  "description": "Independent AI companion PlayerObject with separate physics and adaptive platform-gap jumping.",
   "settings": {
     "agents-title": {
       "type": "title",
