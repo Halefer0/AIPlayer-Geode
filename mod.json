@@ -5,9 +5,9 @@
     },
     "id": "halefer0.ai-player",
     "name": "AI Player",
-    "version": "v1.5.10",
+    "version": "v1.6.0",
     "developer": "Halefer0",
-    "description": "Uses native second-player death isolation inspired by Globed and support-aware hazard decisions that avoid jumping toward elevated spikes.",
+    "description": "Uses Geometry Dash runtime physics and collision simulation for jump decisions, with an independently simulated companion PlayerObject.",
     "settings": {
         "agents-title": {
             "type": "title",
