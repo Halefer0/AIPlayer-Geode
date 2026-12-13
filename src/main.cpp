@@ -7,7 +7,7 @@
 using namespace geode::prelude;
 
 // AI Player v1.0.1
-// Independent companion PlayerObject with its own physics and collision pass.
+// Independent companion PlayerObject with its own substep physics and collision pass.
 class $modify(AIPlayerPlayLayer, PlayLayer) {
     struct Fields {
         bool playForMe = false;
