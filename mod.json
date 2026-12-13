@@ -5,9 +5,9 @@
     },
     "id": "halefer0.ai-player",
     "name": "AI Player",
-    "version": "v1.3.0",
+    "version": "v1.4.0",
     "developer": "Halefer0",
-    "description": "Wider platform-edge detection and independent companion simulation using the safe player-physics path.",
+    "description": "Independent companion damage handling and landing hazard lookahead to prevent unsafe jumps.",
     "settings": {
         "agents-title": {
             "type": "title",
