@@ -5,9 +5,9 @@
     },
     "id": "halefer0.ai-player",
     "name": "AI Player",
-    "version": "v1.5.4",
+    "version": "v1.5.5",
     "developer": "Halefer0",
-    "description": "Uses Pathfinder-style 240 Hz jump trajectory and landing collision prediction.",
+    "description": "Corrected jump reachability prediction and independent companion movement.",
     "settings": {
         "agents-title": {
             "type": "title",
