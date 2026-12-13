@@ -527,7 +527,7 @@ class $modify(AIPlayerPlayLayer, PlayLayer) {
         baseline.stopOnLanding = false;
         baseline.stopOnNewOrb = false;
         const auto baseResult = pib::Simulator::get().run(this, sim, baseline);
-        const float baseX = pib::Simulator::get().finalX();
+        const float baseY = pib::Simulator::get().finalY();
 
         pib::SimRequest jump;
         jump.source = player;
@@ -539,16 +539,35 @@ class $modify(AIPlayerPlayLayer, PlayLayer) {
         jump.stopOnLanding = false;
         jump.stopOnNewOrb = false;
         const auto jumpResult = pib::Simulator::get().run(this, sim, jump);
-        const float jumpX = pib::Simulator::get().finalX();
+        const float jumpY = pib::Simulator::get().finalY();
 
-        if (!jumpResult.acted || jumpResult.outcome != pib::SimOutcome::Survived)
+        // The player normally advances with the level's horizontal motion;
+        // jumping does not necessarily change its X coordinate. Comparing X
+        // therefore rejects valid jumps. Compare the real collision outcomes
+        // and vertical state from the same 120-tick runtime simulation.
+        if (jumpResult.outcome != pib::SimOutcome::Survived)
             return false;
 
-        // Prefer a jump that prevents a predicted death. Otherwise compare
-        // progress over the identical 120-tick horizon.
-        if (baseResult.outcome == pib::SimOutcome::Died) return true;
-        return baseResult.outcome == pib::SimOutcome::Survived &&
-            jumpX > baseX + 12.f;
+        if (baseResult.outcome == pib::SimOutcome::Died)
+            return true;
+
+        // A gap can leave the baseline falling without reaching the death
+        // boundary during this horizon. Accept the jump only when the
+        // no-input branch has actually dropped and the jump branch is
+        // demonstrably higher at the same tick.
+        const float startY = player->getPositionY();
+        const bool baselineFalling = baseResult.outcome == pib::SimOutcome::Survived &&
+            baseY < startY - 12.f;
+        const bool jumpChangedTrajectory = jumpY > baseY + 18.f;
+        const bool acted = jumpResult.acted ||
+            std::abs(jumpY - startY) > std::abs(baseY - startY) + 18.f;
+
+        const bool recommend = baselineFalling && jumpChangedTrajectory && acted;
+        log::info("[AIPlayer][SIM] base={} jump={} acted={} y0={:.1f} yBase={:.1f} yJump={:.1f} recommend={}",
+            static_cast<int>(baseResult.outcome),
+            static_cast<int>(jumpResult.outcome), jumpResult.acted,
+            startY, baseY, jumpY, recommend);
+        return recommend;
     }
 
     bool groundedForDecision(PlayerObject* player) {
@@ -600,6 +619,14 @@ class $modify(AIPlayerPlayLayer, PlayLayer) {
             pib::Simulator::get().active()) return;
 
         g_companionStepActive = true;
+        // Keep the companion in the same advancing world lane, trailing P1
+        // by a fixed offset while preserving its independent vertical physics.
+        if (m_player1) {
+            auto pos = companion->getPosition();
+            pos.x = m_player1->getPositionX() - 48.f;
+            companion->setPosition(pos);
+            companion->m_lastPosition.x = pos.x;
+        }
         companion->m_totalTime += dt / 60.0;
         companion->resetTouchedRings(false);
         if (companion->m_collisionLogTop) companion->m_collisionLogTop->removeAllObjects();
