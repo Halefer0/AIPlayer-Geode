@@ -5,9 +5,9 @@
   },
   "id": "halefer0.ai-player",
   "name": "AI Player",
-  "version": "v0.5.1",
+  "version": "v0.6.0",
   "developer": "Halefer0",
-  "description": "Play For Me and Play With Me with solid-block and hazard detection for Cube jumps.",
+  "description": "Play For Me and native dual-player Play With Me, with vertical hitbox-aware obstacle detection.",
   "settings": {
     "agents-title": {
       "type": "title",
