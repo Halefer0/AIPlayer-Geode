@@ -6,7 +6,7 @@
 
 using namespace geode::prelude;
 
-// AI Player v1.5.5
+// AI Player v1.5.6
 // Native-timed companion movement and corrected 2.2 horizontal prediction.
 class $modify(AIPlayerPlayLayer, PlayLayer) {
     struct Fields {
@@ -179,10 +179,20 @@ class $modify(AIPlayerPlayLayer, PlayLayer) {
         auto p = getCompanion();
         if (!p || p->m_isDead || !m_fields->companionActive || !m_player1) return;
 
-        // Keep the clone's own horizontal integration. It starts 64 units
-        // behind P1 and has the same native speed; snapping X every render
-        // frame cancels its own movement and desynchronizes collision physics.
+        // The level's forward motion is advanced by PlayLayer for P1.
+        // A detached PlayerObject does not receive that world progression, so
+        // follow P1 at a stable trailing offset while preserving independent Y,
+        // vertical velocity, jump input and collision state.
         p->m_isLocked = false;
+        const float desiredX = m_player1->getPositionX() - 64.f;
+        const float currentY = p->getPositionY();
+        if (std::abs(desiredX - p->getPositionX()) > 0.01f) {
+            p->m_lastPosition = p->getPosition();
+            p->m_positionX = desiredX;
+            p->setPosition({desiredX, currentY});
+            p->setObjectRectDirty(true);
+            p->setOrientedRectDirty(true);
+        }
         p->m_inputsLocked = false;
         p->m_controlsDisabled = false;
         p->m_playerSpeed = m_player1->m_playerSpeed;
@@ -468,46 +478,30 @@ class $modify(AIPlayerPlayLayer, PlayLayer) {
             speed * 0.35f + pr.size.width * 0.45f, 24.f, 54.f);
         if (edgeGap < -2.f || edgeGap > takeoffWindow) return false;
 
-        bool gapOpened = false;
+        // Search supports by their actual horizontal edge, not by sampling
+        // at the current player's Y. Sampling with a fixed vertical tolerance
+        // silently misses lower floors and confuses vertical offset with gap width.
         GameObject* nextPlatform = nullptr;
-        GameObject* lastRejectedCandidate = nullptr;
-        const float trajectoryMeasuredSpeed = static_cast<float>(
-            std::abs(player->getCurrentXVelocity()));
-        const float trajectoryConfiguredSpeed = std::abs(
-            player->m_playerSpeed * player->m_speedMultiplier);
+        float nearestPlatformX = 100000.f;
         const float predictionSpeed = std::max(1.f,
-            std::max(trajectoryMeasuredSpeed, trajectoryConfiguredSpeed));
+            std::max(measuredSpeed, configuredSpeed));
 
-        for (float x = supportRight + 2.f; x <= supportRight + 300.f; x += 2.f) {
-            GameObject* candidate = nullptr;
-            if (!supportAt(x, candidate, 140.f)) {
-                gapOpened = true;
-                continue;
-            }
+        for (auto* candidate : CCArrayExt<GameObject*>(m_objects)) {
+            if (!candidate || candidate == currentSupport ||
+                candidate->m_isDisabled || candidate->m_isGroupDisabled ||
+                !candidate->isVisible() || !isSupportObject(candidate)) continue;
 
             const auto r = candidate->getObjectRect();
-            const float verticalDelta = r.getMaxY() - footY;
-            if (verticalDelta < -24.f) {
-                gapOpened = true;
-                continue;
-            }
-            if (!gapOpened) continue;
-            if (candidate == lastRejectedCandidate) continue;
-
             const float gapWidth = r.getMinX() - supportRight;
-            if (verticalDelta > 120.f || gapWidth < 2.f || gapWidth > 300.f)
-                continue;
+            if (gapWidth < 2.f || gapWidth > 300.f) continue;
+            if (r.getMinX() >= nearestPlatformX) continue;
 
-            // Do not infer reachability from nearby floor geometry. Run a
-            // 240 Hz cube jump prediction and require a top landing before
-            // the 9x9 inner hitbox can intersect the platform's side.
-            if (!predictsLanding(player, candidate, predictionSpeed)) {
-                lastRejectedCandidate = candidate;
-                continue;
-            }
-
+            // Vertical difference is intentionally not used as a rejection
+            // threshold: a lower platform is valid if the jump trajectory can
+            // descend onto it before its side hitbox is crossed.
+            if (!predictsLanding(player, candidate, predictionSpeed)) continue;
             nextPlatform = candidate;
-            break;
+            nearestPlatformX = r.getMinX();
         }
         if (!nextPlatform) return false;
 
@@ -569,11 +563,6 @@ class $modify(AIPlayerPlayLayer, PlayLayer) {
             }
             if (lowerSafeFloor) return false;
         }
-
-        // A reachable platform below the current one is a drop, not a gap
-        // that needs a jump. Avoid unnecessary takeoffs toward raised hazards.
-        const float landingHeightDelta = nextRect.getMaxY() - footY;
-        if (landingHeightDelta < -24.f) return false;
 
         landingPlatform = nextPlatform;
         return true;
@@ -715,5 +704,5 @@ class $modify(AIPlayerPlayLayer, PlayLayer) {
 };
 
 $on_mod(Loaded) {
-    log::info("AI Player v1.5.5 loaded. Uses native companion movement and corrected jump prediction.");
+    log::info("AI Player v1.5.6 loaded. Uses P1-follow companion tracking and horizontal-gap trajectory validation.");
 }
