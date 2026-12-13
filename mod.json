@@ -5,9 +5,9 @@
     },
     "id": "halefer0.ai-player",
     "name": "AI Player",
-    "version": "v2.0.0",
+    "version": "v2.1.0",
     "developer": "Halefer0",
-    "description": "Uses branch-isolated Geometry Dash runtime physics simulation; uses a 1.5-second runtime prediction horizon and matches the real jump-button hold duration.",
+    "description": "Uses branch-isolated runtime physics simulation with 240 Hz takeoff detection and detailed prediction diagnostics.",
     "settings": {
         "agents-title": {
             "type": "title",
