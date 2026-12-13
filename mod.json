@@ -5,9 +5,9 @@
   },
   "id": "halefer0.ai-player",
   "name": "AI Player",
-  "version": "v0.5.0",
+  "version": "v0.5.1",
   "developer": "Halefer0",
-  "description": "Play For Me and Play With Me with an independent companion avatar and geometry-aware Cube hazard timing.",
+  "description": "Play For Me and Play With Me with solid-block and hazard detection for Cube jumps.",
   "settings": {
     "agents-title": {
       "type": "title",
