@@ -12,7 +12,7 @@
 
 using namespace geode::prelude;
 
-// AI Player v2.2.0
+// AI Player v2.2.1
 // Branch-isolated runtime collision simulation and an independently ticked companion PlayerObject.
 class AIPlayerPlayLayer;
 static AIPlayerPlayLayer* g_aiPlayerLayer = nullptr;
@@ -615,9 +615,9 @@ class $modify(AIPlayerPlayLayer, PlayLayer) {
         float edge = -1.f;
         const bool gapAhead = findGapAhead(companion, landing, takeoff, edge);
         m_fields->companionEdgeGap = edge;
-        // PlayerObject::update receives GD frame units (1 at 60 Hz, 0.25 at 240 Hz),
-        // while companion jump timers are measured in seconds.
-        const float frameSeconds = dt / 60.f;
+        // updateCompanion is called by the Cocos scheduler, whose dt is
+        // already seconds. Do not divide by 60: that kept Jump held ~60x too long.
+        const float frameSeconds = dt;
 
         if (m_fields->pendingCompanionJumpSeconds >= 0.f) {
             m_fields->pendingCompanionJumpSeconds -= frameSeconds;
@@ -878,5 +878,5 @@ class $modify(AIPlayerPhysicsEffect, EffectGameObject) {
 };
 
 $on_mod(Loaded) {
-    log::info("AI Player v2.2.0 loaded. Confirmed top-contact landing and one-jump-per-target companion control enabled.");
+    log::info("AI Player v2.2.1 loaded. Confirmed top-contact landing and one-jump-per-target companion control enabled.");
 }
