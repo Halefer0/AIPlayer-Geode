@@ -13,7 +13,6 @@ namespace pib {
         bool isSimulated(GameObjectType type) {
             switch (type) {
                 case GameObjectType::Solid:
-                case GameObjectType::Breakable:
                 case GameObjectType::Hazard:
                 case GameObjectType::AnimatedHazard:
                 case GameObjectType::Slope:
@@ -49,6 +48,7 @@ namespace pib {
         // teleports, mirroring, speed). Touching one ends the run as Unknown.
         bool endsSimulation(GameObjectType type) {
             switch (type) {
+                case GameObjectType::Breakable:
                 case GameObjectType::ShipPortal:
                 case GameObjectType::CubePortal:
                 case GameObjectType::BallPortal:
