@@ -5,7 +5,7 @@
     },
     "id": "halefer0.ai-player",
     "name": "AI Player",
-    "version": "v1.5.9",
+    "version": "v1.5.10",
     "developer": "Halefer0",
     "description": "Uses native second-player death isolation inspired by Globed and support-aware hazard decisions that avoid jumping toward elevated spikes.",
     "settings": {
