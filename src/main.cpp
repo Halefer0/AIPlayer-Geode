@@ -1,6 +1,7 @@
 #include <Geode/Geode.hpp>
 #include <Geode/modify/PlayLayer.hpp>
 #include <algorithm>
+#include <cmath>
 #include <string>
 
 using namespace geode::prelude;
