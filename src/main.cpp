@@ -5,8 +5,8 @@
 
 using namespace geode::prelude;
 
-// AI Player v0.5.0
-// Independent PlayerObject companion + geometry-aware Cube jump timing.
+// AI Player v0.5.1
+// Detects both lethal hazards and solid blocks in the Cube path.
 class $modify(AIPlayerPlayLayer, PlayLayer) {
     struct Fields {
         bool playForMe = false;
@@ -149,7 +149,7 @@ class $modify(AIPlayerPlayLayer, PlayLayer) {
         m_fields->status->setString(line.c_str());
     }
 
-    GameObject* findNearestHazard(PlayerObject* player, float& gapOut) {
+    GameObject* findNearestObstacle(PlayerObject* player, float& gapOut) {
         GameObject* nearest = nullptr;
         float nearestGap = 100000.f;
         if (!m_objects) {
@@ -159,9 +159,17 @@ class $modify(AIPlayerPlayLayer, PlayLayer) {
         const auto playerRect = player->getObjectRect();
         for (auto* object : CCArrayExt<GameObject*>(m_objects)) {
             if (!object || object->m_isDisabled || !object->isVisible()) continue;
-            if (static_cast<int>(object->m_objectType) != 2) continue;
-            const auto hazardRect = object->getObjectRect();
-            const float gap = hazardRect.getMinX() - playerRect.getMaxX();
+            const int type = static_cast<int>(object->m_objectType);
+            // 0 = Solid block, 2 = Hazard. Other object types are not jump targets.
+            if (type != 0 && type != 2) continue;
+            const auto obstacleRect = object->getObjectRect();
+            // Ignore floor/platform solids: only treat a solid as an obstacle
+            // when its hitbox rises into the Cube's body space.
+            if (type == 0 &&
+                (obstacleRect.getMaxY() <= playerRect.getMinY() + 4.f ||
+                 obstacleRect.getMinY() >= playerRect.getMaxY() + 8.f))
+                continue;
+            const float gap = obstacleRect.getMinX() - playerRect.getMaxX();
             if (gap >= -6.f && gap < nearestGap) {
                 nearestGap = gap;
                 nearest = object;
@@ -171,10 +179,19 @@ class $modify(AIPlayerPlayLayer, PlayLayer) {
         return nearest;
     }
 
-    float jumpTriggerDistance(GameObject* hazard) {
-        if (!hazard) return 0.f;
-        // Wider hazards need a little more lead time; single spikes do not.
-        const float width = hazard->getObjectRect().size.width;
+    float jumpTriggerDistance(GameObject* obstacle) {
+        if (!obstacle) return 0.f;
+        const auto rect = obstacle->getObjectRect();
+        const float width = rect.size.width;
+        const float height = rect.size.height;
+        const int type = static_cast<int>(obstacle->m_objectType);
+        if (type == 0) {
+            // Solid blocks must be cleared before the Cube reaches their side.
+            // Give taller/wider blocks extra reaction distance.
+            return std::clamp(34.f + width * 0.24f + height * 0.12f,
+                42.f, 68.f);
+        }
+        // Spikes keep a shorter, width-aware trigger distance.
         return std::clamp(18.f + width * 0.34f, 22.f, 38.f);
     }
 
@@ -194,7 +211,7 @@ class $modify(AIPlayerPlayLayer, PlayLayer) {
             player->getPositionY()});
 
         float gap = -1.f;
-        auto hazard = findNearestHazard(companion, gap);
+        auto hazard = findNearestObstacle(companion, gap);
         const float trigger = jumpTriggerDistance(hazard);
         if (hazard && gap > -6.f && gap <= trigger &&
             hazard != m_fields->companionLastHazard &&
@@ -232,7 +249,7 @@ class $modify(AIPlayerPlayLayer, PlayLayer) {
         }
 
         float gap = -1.f;
-        auto hazard = findNearestHazard(player, gap);
+        auto hazard = findNearestObstacle(player, gap);
         m_fields->nearestGap = gap;
 
         if (m_fields->playWithMe) {
@@ -286,5 +303,5 @@ class $modify(AIPlayerPlayLayer, PlayLayer) {
 };
 
 $on_mod(Loaded) {
-    log::info("AI Player v0.5.0 loaded. Independent PlayerObject companion and revised hazard timing.");
+    log::info("AI Player v0.5.1 loaded. Solid-block and hazard detection enabled.");
 }
