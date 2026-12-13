@@ -4,11 +4,56 @@
 
 #include <algorithm>
 #include <cmath>
+#include <unordered_set>
 
 using namespace geode::prelude;
 
 namespace pib {
     namespace {
+        struct ObjectSnapshot {
+            GameObject* object = nullptr;
+            bool isActivated = false;
+            EffectGameObject* effect = nullptr;
+            bool activated = false;
+            bool activatedByPlayer1 = false;
+            bool activatedByPlayer2 = false;
+            bool animationTriggered = false;
+        };
+
+        // A simulation may activate pads/rings while using the real collision
+        // pipeline. Restore those shared level objects before the next branch.
+        std::vector<ObjectSnapshot> s_objectSnapshots;
+        std::unordered_set<GameObject*> s_snapshottedObjects;
+
+        void snapshotObject(GameObject* object) {
+            if (!object || !s_snapshottedObjects.insert(object).second) return;
+            ObjectSnapshot snapshot;
+            snapshot.object = object;
+            snapshot.isActivated = object->m_isActivated;
+            if (auto* effect = typeinfo_cast<EffectGameObject*>(object)) {
+                snapshot.effect = effect;
+                snapshot.activated = effect->m_activated;
+                snapshot.activatedByPlayer1 = effect->m_activatedByPlayer1;
+                snapshot.activatedByPlayer2 = effect->m_activatedByPlayer2;
+                snapshot.animationTriggered = effect->m_animationTriggered;
+            }
+            s_objectSnapshots.push_back(snapshot);
+        }
+
+        void restoreObjects() {
+            for (auto const& snapshot : s_objectSnapshots) {
+                if (!snapshot.object) continue;
+                snapshot.object->m_isActivated = snapshot.isActivated;
+                if (snapshot.effect) {
+                    snapshot.effect->m_activated = snapshot.activated;
+                    snapshot.effect->m_activatedByPlayer1 = snapshot.activatedByPlayer1;
+                    snapshot.effect->m_activatedByPlayer2 = snapshot.activatedByPlayer2;
+                    snapshot.effect->m_animationTriggered = snapshot.animationTriggered;
+                }
+            }
+            s_objectSnapshots.clear();
+            s_snapshottedObjects.clear();
+        }
         // Objects the simulation runs through GD's normal collision code.
         bool isSimulated(GameObjectType type) {
             switch (type) {
@@ -16,6 +61,7 @@ namespace pib {
                 case GameObjectType::Hazard:
                 case GameObjectType::AnimatedHazard:
                 case GameObjectType::Slope:
+                case GameObjectType::CollisionObject:
                 // Pads and orbs: activation is tracked per player, so the hidden
                 // player can use them without consuming them for the real one.
                 case GameObjectType::YellowJumpPad:
@@ -88,6 +134,10 @@ namespace pib {
             if (!object) continue;
             auto type = object->m_objectType;
             if (isSimulated(type)) {
+                // Snapshot before GD's collision code can activate an object.
+                // This mirrors Afterflow's branch-isolation rule: each candidate
+                // starts from the same level-object state.
+                snapshotObject(object);
                 out.push_back(object);
             }
             else if (endsSimulation(type) && playerRect.intersectsRect(object->getObjectRect())) {
@@ -103,6 +153,14 @@ namespace pib {
         dst->copyAttributes(src);
         // Everything else the physics reads.
 #include "generated/PlayerStateCopy.inc"
+        // These four 2.2091 fields are explicitly copied by Afterflow as well;
+        // leaving them stale makes later branches inherit a previous trajectory.
+        dst->m_width = src->m_width;
+        dst->m_height = src->m_height;
+        dst->m_lastPosition = src->m_lastPosition;
+        dst->m_pendingCheckpoint = src->m_pendingCheckpoint;
+        dst->setScale(src->getScale());
+        dst->setContentSize(src->getContentSize());
         dst->m_touchingRings->removeAllObjects();
         if (src->m_touchingRings) {
             dst->m_touchingRings->addObjectsFromArray(src->m_touchingRings);
@@ -150,6 +208,9 @@ namespace pib {
         m_player = simPlayer;
         m_dead = false;
         m_unknown = false;
+        // A previous interrupted/unknown run must never leak object snapshots
+        // into this branch. Restore first, then collect a fresh branch snapshot.
+        restoreObjects();
 
         // Orbs the player is already touching; reaching any other one ends
         // the run, because what happens next depends on the next click.
@@ -242,6 +303,9 @@ namespace pib {
 
         m_finalX = simPlayer->getPositionX();
         m_finalY = simPlayer->getPositionY();
+        // Restore shared pads/rings/triggers after every branch, including
+        // death and Unknown exits, before another candidate is simulated.
+        restoreObjects();
         m_player = nullptr;
         m_layer = nullptr;
         return result;
