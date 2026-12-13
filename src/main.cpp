@@ -6,7 +6,7 @@
 
 using namespace geode::prelude;
 
-// AI Player v1.4.0
+// AI Player v1.5.0
 // Independent companion simulation with isolated damage handling and landing lookahead.
 class $modify(AIPlayerPlayLayer, PlayLayer) {
     struct Fields {
@@ -406,19 +406,20 @@ class $modify(AIPlayerPlayLayer, PlayLayer) {
         bool gapOpened = false;
         GameObject* nextPlatform = nullptr;
         for (float x = supportRight + 2.f; x <= supportRight + 300.f; x += 2.f) {
-            GameObject* support = nullptr;
-            if (!supportAt(x, support, 140.f)) {
-                gapOpened = true;
-                continue;
-            }
-            if (!gapOpened) continue;
+            // Only same-height support closes the gap. Lower floors are landing candidates,
+            // not continuous ground.
+            GameObject* sameLevelSupport = nullptr;
+            if (supportAt(x, sameLevelSupport, 18.f)) continue;
 
-            const auto r = support->getObjectRect();
+            gapOpened = true;
+            GameObject* candidate = nullptr;
+            if (!supportAt(x, candidate, 180.f)) continue;
+            const auto r = candidate->getObjectRect();
             const float verticalDelta = r.getMaxY() - footY;
             const float gapWidth = r.getMinX() - supportRight;
             if (verticalDelta < -90.f || verticalDelta > 120.f ||
                 gapWidth < 2.f || gapWidth > 300.f) continue;
-            nextPlatform = support;
+            nextPlatform = candidate;
             break;
         }
         if (!nextPlatform) return false;
@@ -457,7 +458,21 @@ class $modify(AIPlayerPlayLayer, PlayLayer) {
                 if (hazardX < r.getMinX() - 1.f || hazardX > r.getMaxX() + 1.f)
                     continue;
                 const float drop = footY - r.getMaxY();
-                if (drop > 24.f && drop <= 180.f) {
+                const float approach = r.getMinX() - pr.getMaxX();
+                const float speedForLanding = std::max(1.f,
+                    std::max(static_cast<float>(std::abs(player->getCurrentXVelocity())),
+                        std::abs(player->m_playerSpeed * player->m_speedMultiplier) * 0.20f));
+                // Reject a floor whose near wall is reached before the player can descend.
+                const float minimumApproach = pr.size.width + 12.f +
+                    std::sqrt(std::max(0.f, drop)) * 3.f;
+                const float maximumApproach = speedForLanding * 2.2f +
+                    pr.size.width * 2.f;
+                const bool enoughRunway = approach >= minimumApproach &&
+                    approach <= maximumApproach;
+                const bool enoughPlatform = r.getMaxX() - hazardX >=
+                    pr.size.width * 0.5f;
+                if (drop > 24.f && drop <= 180.f &&
+                    enoughRunway && enoughPlatform) {
                     lowerSafeFloor = true;
                     break;
                 }
@@ -554,8 +569,9 @@ class $modify(AIPlayerPlayLayer, PlayLayer) {
 
         if (m_fields->playWithMe) {
             if (!m_fields->companionActive && !m_fields->companionFailed) createCompanion();
-            stepCompanion(dt);
+            // Queue the companion's own decision before its next physics step.
             updateCompanion(dt);
+            stepCompanion(dt);
         } else if (m_fields->companionPlayer) {
             removeCompanion();
         }
@@ -605,5 +621,5 @@ class $modify(AIPlayerPlayLayer, PlayLayer) {
 };
 
 $on_mod(Loaded) {
-    log::info("AI Player v1.4.0 loaded. Companion damage is isolated and jump decisions inspect landing hazards and lower routes.");
+    log::info("AI Player v1.5.0 loaded. Companion decisions run before physics; gap scanning separates same-height ground from lower landing floors.");
 }
