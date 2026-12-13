@@ -5,9 +5,9 @@
   },
   "id": "halefer0.ai-player",
   "name": "AI Player",
-  "version": "v1.0.2",
+  "version": "v1.0.3",
   "developer": "Halefer0",
-  "description": "Android startup-safe AI loop using scheduled updates.",
+  "description": "Android-safe companion collision handling without PlayLayer::destroyPlayer hook.",
   "settings": {
     "agents-title": {
       "type": "title",
