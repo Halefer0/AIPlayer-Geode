@@ -7,7 +7,7 @@
   "name": "AI Player",
   "version": "v0.7.0",
   "developer": "Halefer0",
-  "description": "Play For Me with platform-gap jumping and Play With Me with independent companion death handling.",
+  "description": "Play For Me platform-gap jumping and Play With Me companion death isolation.",
   "settings": {
     "agents-title": {
       "type": "title",
