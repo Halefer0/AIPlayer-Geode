@@ -6,7 +6,7 @@
 
 using namespace geode::prelude;
 
-// AI Player v1.5.2
+// AI Player v1.5.3
 // Independent companion simulation with isolated damage handling and landing lookahead.
 class $modify(AIPlayerPlayLayer, PlayLayer) {
     struct Fields {
@@ -350,20 +350,23 @@ class $modify(AIPlayerPlayLayer, PlayLayer) {
         };
 
         GameObject* currentSupport = nullptr;
-        // Geometry Dash's grounded flags can briefly be false at a platform
-        // edge. Use a wider geometric tolerance and the bottom collision log;
-        // never require near-zero velocity to recognise the takeoff surface.
-        if (!supportAt(centerX, currentSupport, 64.f)) {
-            bool bottomContact = player->m_isOnGround || player->m_touchingGround;
-            if (player->m_collisionLogBottom && player->m_collisionLogBottom->count() > 0)
-                bottomContact = true;
-            if (!bottomContact) return false;
-            // Recover the platform under the leading half of the hitbox.
-            if (!supportAt(pr.getMinX() + pr.size.width * 0.25f, currentSupport, 90.f))
+        // Prefer the exact support object recorded by GD's collision solver.
+        // Proximity-only sampling can mistake a nearby lower floor for the
+        // surface the player is actually standing on.
+        auto actualSupport = player->m_lastGroundObject;
+        if (actualSupport && isSupportObject(actualSupport) &&
+            !actualSupport->m_isDisabled && !actualSupport->m_isGroupDisabled &&
+            actualSupport->isVisible()) {
+            currentSupport = actualSupport;
+        } else {
+            const bool grounded = player->m_isOnGround || player->m_touchingGround ||
+                (player->m_collisionLogBottom &&
+                 player->m_collisionLogBottom->count() > 0);
+            if (!grounded || !supportAt(centerX, currentSupport, 14.f))
                 return false;
         }
         const float supportTop = currentSupport->getObjectRect().getMaxY();
-        if (std::abs(supportTop - footY) > 64.f) return false;
+        if (std::abs(supportTop - footY) > 14.f) return false;
         float supportRight = currentSupport->getObjectRect().getMaxX();
 
         // Merge contiguous blocks/slopes into a single takeoff platform.
@@ -374,7 +377,7 @@ class $modify(AIPlayerPlayLayer, PlayLayer) {
                 if (!object || object->m_isDisabled || object->m_isGroupDisabled ||
                     !object->isVisible() || !isSupportObject(object)) continue;
                 const auto r = object->getObjectRect();
-                if (std::abs(r.getMaxY() - footY) > 64.f) continue;
+                if (std::abs(r.getMaxY() - supportTop) > 8.f) continue;
                 if (r.getMinX() <= supportRight + 2.f &&
                     r.getMaxX() > supportRight + 0.5f) {
                     supportRight = r.getMaxX();
@@ -383,16 +386,17 @@ class $modify(AIPlayerPlayLayer, PlayLayer) {
             }
         }
 
-        edgeGap = supportRight - centerX;
+        edgeGap = supportRight - pr.getMaxX();
         const float measuredSpeed = static_cast<float>(
             std::abs(player->getCurrentXVelocity()));
         const float configuredSpeed = std::abs(
             player->m_playerSpeed * player->m_speedMultiplier);
         const float speed = std::max(1.f,
             std::max(measuredSpeed, configuredSpeed * 0.20f));
-        // Begin the jump early enough for input latency and ascent.
+        // Measure from the cube's front edge and keep the takeoff window short.
+        // The previous center-based 70-140 unit window caused very early jumps.
         const float takeoffWindow = std::clamp(
-            speed * 0.95f + pr.size.width * 1.10f, 70.f, 140.f);
+            speed * 0.35f + pr.size.width * 0.45f, 24.f, 54.f);
         if (edgeGap < -2.f || edgeGap > takeoffWindow) return false;
 
         bool gapOpened = false;
@@ -427,7 +431,7 @@ class $modify(AIPlayerPlayLayer, PlayLayer) {
             const float verticalDrop = std::max(0.f, -verticalDelta);
             const float minimumApproach = pr.size.width + 12.f +
                 std::sqrt(verticalDrop) * 3.f;
-            if (verticalDrop > 24.f && landingDistance < minimumApproach)
+            if (verticalDrop > 4.f && landingDistance < minimumApproach)
                 continue;
 
             nextPlatform = candidate;
@@ -509,13 +513,11 @@ class $modify(AIPlayerPlayLayer, PlayLayer) {
         const float width = rect.size.width;
         const float height = rect.size.height;
         if (isSupportObject(obstacle)) {
-            return std::clamp(38.f + width * 0.24f + height * 0.12f,
-                44.f, 76.f);
+            return std::clamp(24.f + width * 0.16f + height * 0.08f,
+                28.f, 46.f);
         }
-        // Hazards need a much earlier response window than platforms.
-        // The old 26-44 unit window allowed the cube to reach a spike before
-        // the buffered jump had produced meaningful vertical clearance.
-        return std::clamp(66.f + width * 0.24f, 72.f, 96.f);
+        // Keep hazard anticipation close to the actual collision point.
+        return std::clamp(38.f + width * 0.16f, 42.f, 58.f);
     }
 
     bool isCube(PlayerObject* player) {
@@ -641,5 +643,5 @@ class $modify(AIPlayerPlayLayer, PlayLayer) {
 };
 
 $on_mod(Loaded) {
-    log::info("AI Player v1.5.2 loaded. Lower floors no longer mask gaps; companion jump timing improved.");
+    log::info("AI Player v1.5.3 loaded. Uses GD ground contact and tighter takeoff timing.");
 }
