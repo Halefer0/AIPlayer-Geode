@@ -399,7 +399,6 @@ class $modify(AIPlayerPlayLayer, PlayLayer) {
         const auto rect = obstacle->getObjectRect();
         const float width = rect.size.width;
         const float height = rect.size.height;
-        const int type = static_cast<int>(obstacle->m_objectType);
         if (isSupportObject(obstacle)) {
             return std::clamp(38.f + width * 0.24f + height * 0.12f,
                 44.f, 76.f);
@@ -427,7 +426,7 @@ class $modify(AIPlayerPlayLayer, PlayLayer) {
 
         const float trigger = jumpTriggerDistance(obstacle);
         const bool obstacleJump = companion->m_isOnGround && obstacle &&
-            isHazardObject(obstacle) && gap > -6.f && gap <= trigger &&
+            gap > -6.f && gap <= trigger &&
             obstacle != m_fields->companionLastHazard;
         const bool shouldJump = obstacleJump || gapAhead;
 
@@ -480,7 +479,7 @@ class $modify(AIPlayerPlayLayer, PlayLayer) {
             m_fields->lastEdgeGap = platformEdgeGap;
             const float trigger = jumpTriggerDistance(hazard);
             const bool obstacleJump = player->m_isOnGround && hazard &&
-                isHazardObject(hazard) && gap > -6.f &&
+                gap > -6.f &&
                 gap <= trigger && hazard != m_fields->lastJumpHazard;
             const bool shouldJump = obstacleJump || gapAhead;
             if (shouldJump && !m_fields->jumpHeld) {
