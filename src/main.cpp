@@ -12,8 +12,8 @@
 
 using namespace geode::prelude;
 
-// AI Player v1.6.0
-// Runtime collision simulation and an independently ticked companion PlayerObject.
+// AI Player v1.8.0
+// Branch-isolated runtime collision simulation and an independently ticked companion PlayerObject.
 class AIPlayerPlayLayer;
 static AIPlayerPlayLayer* g_aiPlayerLayer = nullptr;
 static bool g_companionStepActive = false;
@@ -544,15 +544,22 @@ class $modify(AIPlayerPlayLayer, PlayLayer) {
         baseline.stopOnNewOrb = false;
         const auto baseResult = pib::Simulator::get().run(this, sim, baseline);
 
-        if (baseResult.outcome == pib::SimOutcome::Survived) {
-            log::info("[AIPlayer][SIM] no jump: no-input path is already safe");
+        if (baseResult.outcome != pib::SimOutcome::Died) {
+            // Unknown is not evidence of danger. It means this simulator could
+            // not model a touched object/trigger or could not prove a landing.
+            // Never turn uncertainty into an invented jump: wait for a later,
+            // conclusive observation instead.
+            if (baseResult.outcome == pib::SimOutcome::Survived) {
+                log::info("[AIPlayer][SIM] no jump: no-input path is already safe");
+            } else {
+                log::info("[AIPlayer][SIM] no jump: baseline is Unknown; refusing speculative input");
+            }
             return false;
         }
 
-        // Only search delayed takeoffs when the no-input trajectory actually
-        // dies or cannot establish a stable landing. The first candidate that
-        // acts and reaches a stable landing wins; no final-Y comparison or
-        // arbitrary height threshold is used.
+        // Search delayed takeoffs only after the no-input branch has actually
+        // died in Geometry Dash's collision pipeline. Each candidate starts
+        // from a fresh player snapshot and restored level-object state.
         for (int delay = 0; delay <= 24; ++delay) {
             pib::SimRequest candidate;
             candidate.source = player;
@@ -841,5 +848,5 @@ class $modify(AIPlayerPhysicsEffect, EffectGameObject) {
 };
 
 $on_mod(Loaded) {
-    log::info("AI Player v1.6.0 loaded. Runtime physics simulation and independent companion enabled.");
+    log::info("AI Player v1.8.0 loaded. Branch-isolated runtime physics simulation and independent companion enabled.");
 }
