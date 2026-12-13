@@ -12,7 +12,7 @@
 
 using namespace geode::prelude;
 
-// AI Player v2.0.0
+// AI Player v2.2.0
 // Branch-isolated runtime collision simulation and an independently ticked companion PlayerObject.
 class AIPlayerPlayLayer;
 static AIPlayerPlayLayer* g_aiPlayerLayer = nullptr;
@@ -631,6 +631,9 @@ class $modify(AIPlayerPlayLayer, PlayLayer) {
                     log::info("[AIPlayer][COMPANION] delayed simulated jump executed");
                 }
             }
+            // A queued jump owns this decision window. Never enqueue a second
+            // press while the first one is waiting for its scheduled tick.
+            if (m_fields->pendingCompanionJumpSeconds >= 0.f) return;
         }
 
         if (m_fields->companionJumpHeld) {
@@ -644,7 +647,17 @@ class $modify(AIPlayerPlayLayer, PlayLayer) {
         }
 
         const bool candidate = gapAhead || (obstacle && gap >= -6.f && gap <= 110.f);
-        if (!candidate || !groundedForDecision(companion) ||
+        const bool grounded = groundedForDecision(companion);
+        // Consume one jump decision per target. Otherwise the same object
+        // remains eligible after landing and causes repeated jumps on safe ground.
+        const bool sameHandledTarget = obstacle
+            ? obstacle == m_fields->companionLastHazard
+            : (gapAhead && takeoff == m_fields->companionLastGapPlatform);
+        if (grounded && !candidate) {
+            m_fields->companionLastHazard = nullptr;
+            m_fields->companionLastGapPlatform = nullptr;
+        }
+        if (!candidate || sameHandledTarget || !grounded ||
             m_fields->simulationCooldown > 0.f) return;
 
         m_fields->simulationCooldown = 0.075f;
@@ -654,7 +667,7 @@ class $modify(AIPlayerPlayLayer, PlayLayer) {
             m_fields->pendingCompanionJumpSeconds =
                 static_cast<float>(delayTicks) * pib::Simulator::get().tickDelta() / 60.f;
             m_fields->companionLastHazard = obstacle;
-            m_fields->companionLastGapPlatform = takeoff;
+            m_fields->companionLastGapPlatform = (!obstacle && gapAhead) ? takeoff : nullptr;
             log::info("[AIPlayer][COMPANION] SIMULATION Choice=JUMP delay={} gap={:.1f} edge={:.1f}",
                 delayTicks, gap, edge);
         }
@@ -753,7 +766,7 @@ class $modify(AIPlayerPlayLayer, PlayLayer) {
             if (m_fields->jumpHeld) {
                 m_fields->jumpHoldTimer += dt;
                 if (m_fields->jumpHoldTimer >= 0.055f) releaseJump();
-            } else {
+            } else if (m_fields->pendingMainJumpSeconds < 0.f) {
                 const bool candidate = gapAhead || (obstacle && gap >= -6.f && gap <= 110.f);
                 if (candidate && groundedForDecision(player) &&
                     m_fields->simulationCooldown <= 0.f) {
@@ -865,5 +878,5 @@ class $modify(AIPlayerPhysicsEffect, EffectGameObject) {
 };
 
 $on_mod(Loaded) {
-    log::info("AI Player v2.0.0 loaded. Fall-aware runtime physics simulation and independent companion enabled.");
+    log::info("AI Player v2.2.0 loaded. Confirmed top-contact landing and one-jump-per-target companion control enabled.");
 }
