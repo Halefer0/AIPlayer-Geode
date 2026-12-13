@@ -214,8 +214,8 @@ class $modify(AIPlayerPlayLayer, PlayLayer) {
 
     $override
     void destroyPlayer(PlayerObject* player, GameObject* object) {
-        if (Simulator::get().isSimPlayer(player)) {
-            Simulator::get().markDead();
+        if (pib::Simulator::get().isSimPlayer(player)) {
+            pib::Simulator::get().markDead();
             return;
         }
         if (m_fields->playWithMe && isCompanionPlayer(player)) {
