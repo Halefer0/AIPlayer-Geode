@@ -609,9 +609,11 @@ class $modify(AIPlayerPlayLayer, PlayLayer) {
         float edge = -1.f;
         const bool gapAhead = findGapAhead(companion, landing, takeoff, edge);
         m_fields->companionEdgeGap = edge;
+        // PlayerObject::update receives GD frame units (1 at 60 Hz, 0.25 at 240 Hz),
+        // while companion jump timers are measured in seconds.
+        const float frameSeconds = dt / 60.f;
 
         if (m_fields->pendingCompanionJumpSeconds >= 0.f) {
-            const float frameSeconds = dt / 60.f;
             m_fields->pendingCompanionJumpSeconds -= frameSeconds;
             if (m_fields->pendingCompanionJumpSeconds <= 0.f) {
                 m_fields->pendingCompanionJumpSeconds = -1.f;
