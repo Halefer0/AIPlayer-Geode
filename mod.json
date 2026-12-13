@@ -5,9 +5,9 @@
     },
     "id": "halefer0.ai-player",
     "name": "AI Player",
-    "version": "v1.5.0",
+    "version": "v1.5.1",
     "developer": "Halefer0",
-    "description": "Independent companion jump timing, floor-height gap detection, and safe lower-floor landing checks.",
+    "description": "Restored reliable gap detection, native collision hitboxes, and companion tint recovery.",
     "settings": {
         "agents-title": {
             "type": "title",
