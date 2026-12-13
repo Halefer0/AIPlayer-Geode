@@ -459,9 +459,12 @@ class $modify(AIPlayerPlayLayer, PlayLayer) {
                     continue;
                 const float drop = footY - r.getMaxY();
                 const float approach = r.getMinX() - pr.getMaxX();
+                const float currentSpeed = std::abs(
+                    static_cast<float>(player->getCurrentXVelocity()));
+                const float baseSpeed = std::abs(static_cast<float>(
+                    player->m_playerSpeed * player->m_speedMultiplier)) * 0.20f;
                 const float speedForLanding = std::max(1.f,
-                    std::max(static_cast<float>(std::abs(player->getCurrentXVelocity())),
-                        std::abs(player->m_playerSpeed * player->m_speedMultiplier) * 0.20f));
+                    std::max(currentSpeed, baseSpeed));
                 // Reject a floor whose near wall is reached before the player can descend.
                 const float minimumApproach = pr.size.width + 12.f +
                     std::sqrt(std::max(0.f, drop)) * 3.f;
