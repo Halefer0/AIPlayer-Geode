@@ -5,8 +5,8 @@
 
 using namespace geode::prelude;
 
-// AI Player v0.5.1
-// Detects both lethal hazards and solid blocks in the Cube path.
+// AI Player v0.6.0
+// Uses vertical hitbox filtering and Geometry Dash's native dual-player physics.
 class $modify(AIPlayerPlayLayer, PlayLayer) {
     struct Fields {
         bool playForMe = false;
@@ -21,10 +21,8 @@ class $modify(AIPlayerPlayLayer, PlayLayer) {
         Ref<CCMenuItemLabel> playForMeButton;
         Ref<CCMenuItemLabel> playWithMeButton;
         Ref<CCLabelBMFont> status;
-        Ref<PlayerObject> companion;
-        float companionJumpTime = 0.f;
-        float companionJumpDuration = 0.48f;
-        float companionJumpHeight = 54.f;
+        bool companionForcedDual = false;
+        bool companionJumpHeld = false;
     };
 
     bool init(GJGameLevel* level, bool dontCreateObjects) {
@@ -98,32 +96,40 @@ class $modify(AIPlayerPlayLayer, PlayLayer) {
         }
     }
 
-    void createCompanion() {
-        if (m_fields->companion || !m_objectLayer) return;
+    PlayerObject* getCompanion() {
+        return m_player2;
+    }
 
-        // This is a separate Geometry Dash PlayerObject, not a copied CCSprite.
-        // It has its own position, jump timer and hazard target.
-        auto companion = PlayerObject::create(1, 1, this, m_objectLayer, true);
+    void createCompanion() {
+        auto companion = getCompanion();
         if (!companion) {
-            log::error("[AIPlayer] Could not create companion PlayerObject");
+            log::error("[AIPlayer] Native player 2 is unavailable; companion mode cannot start");
             return;
+        }
+
+        // Activate the game's own dual-player simulation. Unlike a detached
+        // sprite, m_player2 is then updated and collision-tested by GD itself.
+        if (!m_gameState.m_isDualMode) {
+            toggleDualMode(nullptr, true, m_player1, true);
+            m_fields->companionForcedDual = true;
         }
         companion->setOpacity(230);
         companion->setColor({100, 220, 255});
-        companion->setScale(0.82f);
-        m_objectLayer->addChild(companion, 100);
-        m_fields->companion = companion;
-        m_fields->companionJumpTime = 0.f;
+        m_fields->companionJumpHeld = false;
         m_fields->companionLastHazard = nullptr;
-        log::info("[AIPlayer] Independent companion PlayerObject created");
+        log::info("[AIPlayer] Native dual player enabled for AI companion");
     }
 
     void removeCompanion() {
-        if (m_fields->companion) {
-            m_fields->companion->removeFromParentAndCleanup(true);
-            m_fields->companion = nullptr;
+        auto companion = getCompanion();
+        if (companion && m_fields->companionJumpHeld) {
+            companion->releaseButton(static_cast<PlayerButton>(1));
+            m_fields->companionJumpHeld = false;
         }
-        m_fields->companionJumpTime = 0.f;
+        if (m_fields->companionForcedDual && m_gameState.m_isDualMode) {
+            toggleDualMode(nullptr, false, m_player1, true);
+        }
+        m_fields->companionForcedDual = false;
         m_fields->companionLastHazard = nullptr;
     }
 
@@ -163,11 +169,17 @@ class $modify(AIPlayerPlayLayer, PlayLayer) {
             // 0 = Solid block, 2 = Hazard. Other object types are not jump targets.
             if (type != 0 && type != 2) continue;
             const auto obstacleRect = object->getObjectRect();
-            // Ignore floor/platform solids: only treat a solid as an obstacle
-            // when its hitbox rises into the Cube's body space.
+            // Only react to objects whose hitboxes intersect the player's
+            // current vertical lane. This excludes spikes safely underneath
+            // a platform and spikes overhead that are not in the jump path.
+            const bool verticalOverlap =
+                obstacleRect.getMaxY() > playerRect.getMinY() + 3.f &&
+                obstacleRect.getMinY() < playerRect.getMaxY() - 3.f;
+            if (!verticalOverlap) continue;
+
+            // A solid floor/platform is support, not a wall to jump over.
             if (type == 0 &&
-                (obstacleRect.getMaxY() <= playerRect.getMinY() + 4.f ||
-                 obstacleRect.getMinY() >= playerRect.getMaxY() + 8.f))
+                obstacleRect.getMaxY() <= playerRect.getMinY() + 5.f)
                 continue;
             const float gap = obstacleRect.getMinX() - playerRect.getMaxX();
             if (gap >= -6.f && gap < nearestGap) {
@@ -201,36 +213,27 @@ class $modify(AIPlayerPlayLayer, PlayLayer) {
             player->m_isSwing);
     }
 
-    void updateCompanion(PlayerObject* player, float dt) {
-        auto companion = m_fields->companion;
-        if (!companion || !player) return;
-
-        // Keep the second avatar in the same world, slightly behind the human.
-        constexpr float followOffset = 52.f;
-        companion->setPosition({player->getPositionX() - followOffset,
-            player->getPositionY()});
+    void updateCompanion() {
+        auto companion = getCompanion();
+        if (!companion || companion->m_isDead) return;
 
         float gap = -1.f;
-        auto hazard = findNearestObstacle(companion, gap);
-        const float trigger = jumpTriggerDistance(hazard);
-        if (hazard && gap > -6.f && gap <= trigger &&
-            hazard != m_fields->companionLastHazard &&
-            m_fields->companionJumpTime <= 0.f) {
-            m_fields->companionJumpTime = m_fields->companionJumpDuration;
-            m_fields->companionLastHazard = hazard;
+        auto obstacle = findNearestObstacle(companion, gap);
+        const float trigger = jumpTriggerDistance(obstacle);
+        const bool shouldJump = companion->m_isOnGround && obstacle &&
+            gap > -6.f && gap <= trigger &&
+            obstacle != m_fields->companionLastHazard;
+
+        if (shouldJump && !m_fields->companionJumpHeld) {
+            companion->pushButton(static_cast<PlayerButton>(1));
+            m_fields->companionJumpHeld = true;
+            m_fields->companionLastHazard = obstacle;
             ++m_fields->decisions;
             log::info("[AIPlayer][COMPANION] Choice=JUMP gap={:.1f}", gap);
+        } else if (m_fields->companionJumpHeld) {
+            companion->releaseButton(static_cast<PlayerButton>(1));
+            m_fields->companionJumpHeld = false;
         }
-
-        if (m_fields->companionJumpTime > 0.f) {
-            m_fields->companionJumpTime = std::max(0.f,
-                m_fields->companionJumpTime - dt);
-        }
-        const float t = m_fields->companionJumpTime /
-            m_fields->companionJumpDuration;
-        const float arc = m_fields->companionJumpHeight * 4.f * t * (1.f - t);
-        companion->setPosition({player->getPositionX() - followOffset,
-            player->getPositionY() + arc});
     }
 
     void postUpdate(float dt) {
@@ -253,9 +256,10 @@ class $modify(AIPlayerPlayLayer, PlayLayer) {
         m_fields->nearestGap = gap;
 
         if (m_fields->playWithMe) {
-            if (!m_fields->companion) createCompanion();
-            updateCompanion(player, dt);
-        } else if (m_fields->companion) {
+            if (!m_gameState.m_isDualMode || !m_fields->companionForcedDual)
+                createCompanion();
+            updateCompanion();
+        } else if (m_fields->companionForcedDual) {
             removeCompanion();
         }
 
@@ -303,5 +307,5 @@ class $modify(AIPlayerPlayLayer, PlayLayer) {
 };
 
 $on_mod(Loaded) {
-    log::info("AI Player v0.5.1 loaded. Solid-block and hazard detection enabled.");
+    log::info("AI Player v0.6.0 loaded. Vertical hitbox filtering and native dual-player companion enabled.");
 }
