@@ -6,7 +6,7 @@
 
 using namespace geode::prelude;
 
-// AI Player v1.5.0
+// AI Player v1.5.1
 // Independent companion simulation with isolated damage handling and landing lookahead.
 class $modify(AIPlayerPlayLayer, PlayLayer) {
     struct Fields {
@@ -204,6 +204,11 @@ class $modify(AIPlayerPlayLayer, PlayLayer) {
         p->m_isUpsideDown = m_player1->m_isUpsideDown;
         p->m_playEffects = false;
         p->m_hasNoEffects = true;
+        // playerDestroyed changes opacity and death visuals; reassert the companion
+        // tint while alive so a restarted/recreated clone cannot remain black.
+        p->setColor({100, 220, 255});
+        p->setOpacity(230);
+        p->setVisible(true);
 
         // 240 Hz substeps, matching the cadence used by GD trajectory tooling.
         const float warp = std::clamp(m_gameState.m_timeWarp, 0.01f, 1.f);
@@ -228,23 +233,10 @@ class $modify(AIPlayerPlayLayer, PlayLayer) {
             // We handle the clone's death locally below.
             const bool collisionDamage = checkCollisions(p, subDt, true) != 0;
 
-            bool hitHazard = collisionDamage;
-            if (m_objects) {
-                const auto pr = p->getObjectRect();
-                for (auto* object : CCArrayExt<GameObject*>(m_objects)) {
-                    if (!object || object->m_isDisabled || object->m_isGroupDisabled ||
-                        !object->isVisible()) continue;
-                    const auto type = object->getType();
-                    if (type != GameObjectType::Hazard &&
-                        type != GameObjectType::AnimatedHazard) continue;
-                    if (pr.intersectsRect(object->getObjectRect())) {
-                        hitHazard = true;
-                        break;
-                    }
-                }
-            }
-
-            if (hitHazard || p->m_isOutOfBounds) {
+            // Use Geometry Dash's own collision geometry only. A manual AABB
+            // test here incorrectly kills the clone on spike bounding rectangles
+            // that the real PlayerObject hitbox would safely clear.
+            if (collisionDamage || p->m_isOutOfBounds) {
                 p->playerDestroyed(true);
                 p->setVisible(false);
                 p->releaseButton(PlayerButton::Jump);
@@ -406,18 +398,20 @@ class $modify(AIPlayerPlayLayer, PlayLayer) {
         bool gapOpened = false;
         GameObject* nextPlatform = nullptr;
         for (float x = supportRight + 2.f; x <= supportRight + 300.f; x += 2.f) {
-            // Only same-height support closes the gap. Lower floors are landing candidates,
-            // not continuous ground.
-            GameObject* sameLevelSupport = nullptr;
-            if (supportAt(x, sameLevelSupport, 18.f)) continue;
-
-            gapOpened = true;
+            // Keep the v1.3 sensing range: a 140-unit vertical search detects
+            // the next platform reliably. A lower floor is not a landing target
+            // for this jump; skip it and keep scanning for the next same/higher deck.
             GameObject* candidate = nullptr;
-            if (!supportAt(x, candidate, 180.f)) continue;
+            if (!supportAt(x, candidate, 140.f)) {
+                gapOpened = true;
+                continue;
+            }
+            if (!gapOpened) continue;
+
             const auto r = candidate->getObjectRect();
             const float verticalDelta = r.getMaxY() - footY;
             const float gapWidth = r.getMinX() - supportRight;
-            if (verticalDelta < -90.f || verticalDelta > 120.f ||
+            if (verticalDelta < -24.f || verticalDelta > 120.f ||
                 gapWidth < 2.f || gapWidth > 300.f) continue;
             nextPlatform = candidate;
             break;
@@ -624,5 +618,5 @@ class $modify(AIPlayerPlayLayer, PlayLayer) {
 };
 
 $on_mod(Loaded) {
-    log::info("AI Player v1.5.0 loaded. Companion decisions run before physics; gap scanning separates same-height ground from lower landing floors.");
+    log::info("AI Player v1.5.0 loaded. Restored broad gap scan, uses native collision hitboxes, and reapplies companion tint.");
 }
