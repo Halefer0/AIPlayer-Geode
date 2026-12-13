@@ -5,9 +5,9 @@
     },
     "id": "halefer0.ai-player",
     "name": "AI Player",
-    "version": "v2.1.0",
+    "version": "v2.2.0",
     "developer": "Halefer0",
-    "description": "Uses branch-isolated runtime physics simulation with 240 Hz takeoff detection and detailed prediction diagnostics.",
+    "description": "Uses Geometry Dash runtime simulation with confirmed bottom-contact landings and one-jump-per-target companion control.",
     "settings": {
         "agents-title": {
             "type": "title",
