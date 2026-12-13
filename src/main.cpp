@@ -7,7 +7,7 @@
 using namespace geode::prelude;
 
 // AI Player v1.5.8
-// Native-timed companion movement and corrected 2.2 horizontal prediction.
+// Native dual-player companion and edge-based gap decisions.
 class $modify(AIPlayerPlayLayer, PlayLayer) {
     struct Fields {
         bool playForMe = false;
@@ -205,94 +205,6 @@ class $modify(AIPlayerPlayLayer, PlayLayer) {
         m_gameState.m_unlinkDualGravity = m_fields->previousUnlinkDualGravity;
     }
 
-    void stepCompanion(float dt) {
-        auto p = getCompanion();
-        if (!p || p->m_isDead || !m_fields->companionActive || !m_player1) return;
-
-        // The level's forward motion is advanced by PlayLayer for P1.
-        // A detached PlayerObject does not receive that world progression, so
-        // follow P1 at a stable trailing offset while preserving independent Y,
-        // vertical velocity, jump input and collision state.
-        p->m_isLocked = false;
-        const float desiredX = m_player1->getPositionX() - 64.f;
-        const float currentY = p->getPositionY();
-        if (std::abs(desiredX - p->getPositionX()) > 0.01f) {
-            p->m_lastPosition = p->getPosition();
-            p->m_positionX = desiredX;
-            p->setPosition({desiredX, currentY});
-            p->setObjectRectDirty(true);
-            p->setOrientedRectDirty(true);
-        }
-        p->m_inputsLocked = false;
-        p->m_controlsDisabled = false;
-        p->m_playerSpeed = m_player1->m_playerSpeed;
-        p->m_speedMultiplier = m_player1->m_speedMultiplier;
-        p->m_platformerXVelocity = m_player1->m_platformerXVelocity;
-        p->m_isGoingLeft = m_player1->m_isGoingLeft;
-        p->m_gravityMod = m_player1->m_gravityMod;
-        p->m_vehicleSize = m_player1->m_vehicleSize;
-        p->m_isUpsideDown = m_player1->m_isUpsideDown;
-        p->m_playEffects = false;
-        p->m_hasNoEffects = true;
-        // playerDestroyed changes opacity and death visuals; reassert the companion
-        // tint while alive so a restarted/recreated clone cannot remain black.
-        p->setColor({100, 220, 255});
-        p->setOpacity(230);
-        p->setVisible(true);
-
-        // 240 Hz substeps, matching the cadence used by GD trajectory tooling.
-        const float warp = std::clamp(m_gameState.m_timeWarp, 0.01f, 1.f);
-        const int steps = std::clamp(
-            static_cast<int>(std::lround(dt * 240.f / warp)), 1, 16);
-        const float subDt = dt / static_cast<float>(steps);
-
-        for (int i = 0; i < steps; ++i) {
-            if (!p || p->m_isDead) return;
-            // Mirror the 2.2091 PlayerObject tick order used by GD's own
-            // collision/prediction pipeline. Collision history is stateful:
-            // clearing only the logs is insufficient and causes stale contacts.
-            p->m_totalTime += subDt / 60.0;
-            p->resetTouchedRings(false);
-            if (p->m_collisionLogTop) p->m_collisionLogTop->removeAllObjects();
-            if (p->m_collisionLogBottom) p->m_collisionLogBottom->removeAllObjects();
-            if (p->m_collisionLogLeft) p->m_collisionLogLeft->removeAllObjects();
-            if (p->m_collisionLogRight) p->m_collisionLogRight->removeAllObjects();
-            p->m_prevCollisionBottom = p->m_lastCollisionBottom;
-            p->m_prevCollisionTop = p->m_lastCollisionTop;
-            p->m_lastCollisionBottom = -1;
-            p->m_lastCollisionTop = -1;
-            p->m_lastCollisionLeft = -1;
-            p->m_lastCollisionRight = -1;
-
-            // This is the actual 2.2091 per-player tick sequence:
-            // internal actions -> movement -> world collision -> rotation history.
-            p->updateInternalActions(subDt);
-            p->update(subDt);
-
-            // ignoreDamage=true reports clone hazard contact without destroying P1.
-            const bool collisionDamage = checkCollisions(p, subDt, true) != 0;
-
-            p->m_unkUnused3 = p->getRotation();
-            p->updateRotation(subDt);
-            p->m_shipRotation = p->getPosition();
-
-            // Use Geometry Dash's own collision geometry only. A manual AABB
-            // test here incorrectly kills the clone on spike bounding rectangles
-            // that the real PlayerObject hitbox would safely clear.
-            if (collisionDamage || p->m_isOutOfBounds) {
-                p->playerDestroyed(true);
-                p->setVisible(false);
-                p->releaseButton(PlayerButton::Jump);
-                m_fields->companionJumpHeld = false;
-                m_fields->companionActive = false;
-                m_fields->companionFailed = true;
-                log::info("[AIPlayer][COMPANION] Hazard/out-of-bounds; companion stopped.");
-                return;
-            }
-        }
-    }
-
-    $override
     void destroyPlayer(PlayerObject* player, GameObject* object) {
         // The AI companion is the native second player, but its death must not
         // trigger the normal dual-mode reset for the human-controlled player.
@@ -380,85 +292,6 @@ class $modify(AIPlayerPlayLayer, PlayLayer) {
         return nearest;
     }
 
-    // Predict a real jump trajectory using the same cube physics constants as
-    // Pathfinder's simulator (240 Hz, speed-dependent jump impulse/gravity).
-    // This rejects platforms that look close in X/Y but would be hit from the side.
-    bool predictsLanding(PlayerObject* player, GameObject* platform, float horizontalSpeed) {
-        if (!player || !platform || horizontalSpeed <= 1.f) return false;
-        if (platform->getType() == GameObjectType::Slope) return true;
-
-        static constexpr float jumpVelocity[5] = {
-            573.481728f, 603.7217172f, 616.681728f, 606.421728f, 606.421728f
-        };
-        static constexpr float gravity[5] = {
-            2747.52f, 2794.1082f, 2786.4f, 2799.36f, 2799.36f
-        };
-        static constexpr float speeds[5] = {
-            251.16008f, 311.58009f, 387.42014f, 468.00014f, 576.00020f
-        };
-
-        int speedIndex = 0;
-        float bestSpeedDelta = std::abs(horizontalSpeed - speeds[0]);
-        for (int i = 1; i < 5; ++i) {
-            const float delta = std::abs(horizontalSpeed - speeds[i]);
-            if (delta < bestSpeedDelta) {
-                bestSpeedDelta = delta;
-                speedIndex = i;
-            }
-        }
-
-        const auto playerRect = player->getObjectRect();
-        const auto platformRect = platform->getObjectRect();
-        const bool upsideDown = player->m_isUpsideDown;
-        const float playerHeight = playerRect.size.height;
-        const float gravFoot = upsideDown ? -playerRect.getMaxY() : playerRect.getMinY();
-        const float platformTop = upsideDown ? -platformRect.getMinY() : platformRect.getMaxY();
-        const float platformBottom = platformTop - platformRect.size.height;
-        const float impulse = jumpVelocity[speedIndex];
-        const float accel = gravity[speedIndex];
-
-        constexpr float step = 1.f / 240.f;
-        constexpr float innerHalf = 4.5f; // Pathfinder's 9x9 inner block hitbox.
-        constexpr float landingClip = 10.f;
-        float previousFoot = gravFoot;
-
-        for (int frame = 1; frame <= 180; ++frame) {
-            const float t = frame * step;
-            const float dx = horizontalSpeed * t;
-            const float left = playerRect.getMinX() + dx;
-            const float right = playerRect.getMaxX() + dx;
-            const float foot = gravFoot + impulse * t - 0.5f * accel * t * t;
-            const float center = foot + playerHeight * 0.5f;
-            const bool horizontalOverlap =
-                right > platformRect.getMinX() && left < platformRect.getMaxX();
-
-            if (horizontalOverlap) {
-                const bool descending = (impulse - accel * t) < 0.f;
-                // Pathfinder's block solver snaps a descending cube onto the
-                // top when its feet are within the 10-unit clip tolerance.
-                if (descending && previousFoot >= platformTop - landingClip &&
-                    foot <= platformTop + 2.f) {
-                    return true;
-                }
-
-                // Match Block::collide's first test: a 9x9 inner hitbox
-                // intersecting the block means a frontal collision, not a landing.
-                const bool innerHitboxOverlap =
-                    center - innerHalf < platformTop &&
-                    center + innerHalf > platformBottom;
-                if (innerHitboxOverlap) return false;
-
-                // Once the feet and the entire player have passed below the
-                // platform's underside, this platform can no longer be landed on.
-                if (foot + playerHeight < platformBottom - 2.f) return false;
-            }
-
-            if (t > (2.f * impulse / accel) && !horizontalOverlap) return false;
-            previousFoot = foot;
-        }
-        return false;
-    }
-
     // Sample support beneath the player's CENTER. Sampling the leading edge
     // loses the platform as soon as half the Cube overhangs it, too late to jump.
     bool findGapAhead(PlayerObject* player, GameObject*& landingPlatform,
@@ -543,9 +376,6 @@ class $modify(AIPlayerPlayLayer, PlayLayer) {
         // silently misses lower floors and confuses vertical offset with gap width.
         GameObject* nextPlatform = nullptr;
         float nearestPlatformX = 100000.f;
-        const float predictionSpeed = std::max(1.f,
-            std::max(measuredSpeed, configuredSpeed));
-
         for (auto* candidate : CCArrayExt<GameObject*>(m_objects)) {
             if (!candidate || candidate == currentSupport ||
                 candidate->m_isDisabled || candidate->m_isGroupDisabled ||
