@@ -5,9 +5,9 @@
     },
     "id": "halefer0.ai-player",
     "name": "AI Player",
-    "version": "v1.5.1",
+    "version": "v1.5.2",
     "developer": "Halefer0",
-    "description": "Restored reliable gap detection, native collision hitboxes, and companion tint recovery.",
+    "description": "Lower floors no longer mask gaps; earlier companion hazard jumps and stricter grounded jump timing.",
     "settings": {
         "agents-title": {
             "type": "title",
