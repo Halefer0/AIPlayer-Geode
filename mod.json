@@ -5,9 +5,9 @@
     },
     "id": "halefer0.ai-player",
     "name": "AI Player",
-    "version": "v2.2.0",
+    "version": "v2.2.1",
     "developer": "Halefer0",
-    "description": "Uses Geometry Dash runtime simulation with confirmed bottom-contact landings and one-jump-per-target companion control.",
+    "description": "Uses confirmed GD bottom-contact landing and correctly timed, one-jump-per-target companion control.",
     "settings": {
         "agents-title": {
             "type": "title",
