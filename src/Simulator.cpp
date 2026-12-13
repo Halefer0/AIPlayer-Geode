@@ -234,10 +234,11 @@ namespace pib {
                 ++nextInput;
             }
 
-            auto prevY = simPlayer->getPositionY();
-            auto prevVelocity = simPlayer->m_yVelocity;
-            auto prevUpsideDown = simPlayer->m_isUpsideDown;
-            auto prevDashing = simPlayer->m_isDashing;
+            const auto prevY = simPlayer->getPositionY();
+            const auto prevVelocity = simPlayer->m_yVelocity;
+            const auto prevUpsideDown = simPlayer->m_isUpsideDown;
+            const auto prevDashing = simPlayer->m_isDashing;
+            const bool wasGrounded = simPlayer->m_isOnGround || simPlayer->m_touchingGround;
 
             this->step();
 
@@ -258,9 +259,14 @@ namespace pib {
 
             // A jump, orb, flip, dash or spider teleport changes velocity or
             // position far more in one tick than gravity can.
+            // At 240 Hz, a real jump's per-tick velocity delta can be
+            // smaller than 2 units. The old threshold rejected valid jumps.
+            // Detect actual takeoff and upward movement instead.
+            const bool tookOff = wasGrounded && !simPlayer->m_isOnGround;
+            const bool movedUp = simPlayer->getPositionY() > prevY + 0.05f;
+            const bool gainedUpwardVelocity = simPlayer->m_yVelocity > prevVelocity + 0.05f;
             if (tick <= request.evaluatedTick + request.actWindow && (
-                std::abs(simPlayer->m_yVelocity - prevVelocity) > 2.0 ||
-                teleported ||
+                tookOff || movedUp || gainedUpwardVelocity || teleported ||
                 simPlayer->m_isUpsideDown != prevUpsideDown ||
                 (simPlayer->m_isDashing && !prevDashing)))
             {
