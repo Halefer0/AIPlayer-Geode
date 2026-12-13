@@ -161,7 +161,9 @@ namespace pib {
         this->cloneFrom(request.source);
 
         result.outcome = SimOutcome::Survived;
-        bool airborne = false;
+        int airTicks = 0;
+        int groundTicks = 0;
+        bool leftGround = false;
         int teleportTick = -1;
         size_t nextInput = 0;
         for (int tick = 0; tick < request.horizon; ++tick) {
@@ -219,13 +221,22 @@ namespace pib {
                 break;
             }
             if (request.stopOnLanding) {
-                if (!simPlayer->m_isOnGround) airborne = true;
-                else if (airborne) break;
+                if (!simPlayer->m_isOnGround) {
+                    leftGround = true;
+                    ++airTicks;
+                    groundTicks = 0;
+                } else if (leftGround && airTicks >= 6) {
+                    ++groundTicks;
+                    // Match the predictive-buffer landing rule: require three
+                    // consecutive grounded physics ticks after a real airtime.
+                    if (groundTicks >= 3) break;
+                }
             }
         }
-        if (result.outcome == SimOutcome::Survived && request.stopOnLanding && airborne && !simPlayer->m_isOnGround) {
-            // Ran out of ticks mid-air without landing or reaching an orb:
-            // nothing proves this timing is safe (e.g. falling into the void).
+        if (result.outcome == SimOutcome::Survived && request.stopOnLanding &&
+            leftGround && groundTicks < 3) {
+            // No stable landing was proven before the horizon (typically a
+            // fall into a gap). Treat this as uncertain, never as safe.
             result.outcome = SimOutcome::Unknown;
         }
 
