@@ -6,8 +6,8 @@
 
 using namespace geode::prelude;
 
-// AI Player v0.9.2
-// Separates the companion spawn and times gap jumps using estimated jump range.
+// AI Player v1.0.0
+// Independent companion PlayerObject with its own physics and collision pass.
 class $modify(AIPlayerPlayLayer, PlayLayer) {
     struct Fields {
         bool playForMe = false;
@@ -22,7 +22,8 @@ class $modify(AIPlayerPlayLayer, PlayLayer) {
         Ref<CCMenuItemLabel> playForMeButton;
         Ref<CCMenuItemLabel> playWithMeButton;
         Ref<CCLabelBMFont> status;
-        bool companionForcedDual = false;
+        Ref<CCLayer> companionContainer;
+        Ref<PlayerObject> companionPlayer;
         bool companionActive = false;
         bool companionFailed = false;
         bool companionJumpHeld = false;
@@ -102,33 +103,38 @@ class $modify(AIPlayerPlayLayer, PlayLayer) {
     }
 
     PlayerObject* getCompanion() {
-        return m_player2;
+        return m_fields->companionPlayer.data();
     }
 
     void createCompanion() {
-        if (m_fields->companionActive || m_fields->companionFailed) return;
-        auto companion = getCompanion();
+        if (m_fields->companionActive || m_fields->companionFailed ||
+            !m_player1 || !m_objectLayer) return;
+        auto container = CCLayer::create();
+        if (!container) return;
+        container->setVisible(true);
+        m_objectLayer->addChild(container, 5);
+        auto companion = PlayerObject::create(1, 1, this, container, true);
         if (!companion) {
-            log::error("[AIPlayer] Native player 2 is unavailable; companion mode cannot start");
+            container->removeFromParentAndCleanup(true);
+            log::error("[AIPlayer] Could not create independent PlayerObject");
             return;
         }
-
-        // Activate the game's own dual-player simulation. Unlike a detached
-        // sprite, m_player2 is then updated and collision-tested by GD itself.
-        if (!m_gameState.m_isDualMode) {
-            toggleDualMode(nullptr, true, m_player1, true);
-            m_fields->companionForcedDual = true;
-        }
-        // Dual mode initially places both icons at the same coordinates.
-        // Spawn the AI 48 units behind P1 so their hitboxes do not overlap.
+        container->addChild(companion);
+        companion->copyAttributes(m_player1);
         auto p1pos = m_player1->getPosition();
-        companion->setPosition({p1pos.x - 48.f, p1pos.y});
+        companion->setPosition({p1pos.x - 64.f, p1pos.y});
+        companion->setRotation(m_player1->getRotation());
         companion->setOpacity(230);
         companion->setColor({100, 220, 255});
+        companion->setVisible(true);
+        m_fields->companionContainer = container;
+        m_fields->companionPlayer = companion;
         m_fields->companionActive = true;
+        m_fields->companionFailed = false;
         m_fields->companionJumpHeld = false;
         m_fields->companionLastHazard = nullptr;
-        log::info("[AIPlayer] Native dual player enabled for AI companion");
+        m_fields->companionLastGapPlatform = nullptr;
+        log::info("[AIPlayer] Independent companion created; native dual mode untouched");
     }
 
     void removeCompanion() {
@@ -137,14 +143,38 @@ class $modify(AIPlayerPlayLayer, PlayLayer) {
             companion->releaseButton(static_cast<PlayerButton>(1));
             m_fields->companionJumpHeld = false;
         }
-        if (m_fields->companionForcedDual && m_gameState.m_isDualMode) {
-            toggleDualMode(nullptr, false, m_player1, true);
+        if (m_fields->companionContainer) {
+            m_fields->companionContainer->removeFromParentAndCleanup(true);
         }
-        m_fields->companionForcedDual = false;
+        m_fields->companionPlayer = nullptr;
+        m_fields->companionContainer = nullptr;
         m_fields->companionActive = false;
         m_fields->companionFailed = false;
         m_fields->companionLastHazard = nullptr;
         m_fields->companionLastGapPlatform = nullptr;
+    }
+
+    void stepCompanion(float dt) {
+        auto p = getCompanion();
+        if (!p || p->m_isDead || !m_fields->companionActive) return;
+        p->m_totalTime += dt / 60.0;
+        p->resetTouchedRings(false);
+        p->m_collisionLogTop->removeAllObjects();
+        p->m_collisionLogBottom->removeAllObjects();
+        p->m_collisionLogLeft->removeAllObjects();
+        p->m_collisionLogRight->removeAllObjects();
+        p->m_prevCollisionBottom = p->m_lastCollisionBottom;
+        p->m_prevCollisionTop = p->m_lastCollisionTop;
+        p->m_lastCollisionBottom = -1;
+        p->m_lastCollisionTop = -1;
+        p->m_lastCollisionLeft = -1;
+        p->m_lastCollisionRight = -1;
+        p->updateInternalActions(dt);
+        p->update(dt);
+        checkCollisions(p, dt, false);
+        p->m_unkUnused3 = p->getRotation();
+        p->updateRotation(dt);
+        p->m_shipRotation = p->getPosition();
     }
 
     void updateModeUI() {
@@ -254,7 +284,10 @@ class $modify(AIPlayerPlayLayer, PlayLayer) {
         // Do not jump merely because a gap is visible far ahead. Jumping at
         // 90px before the edge can consume most of the airtime before takeoff
         // reaches the gap, making the Cube land in its middle.
-        if (edgeGap < -3.f || edgeGap > 28.f) return false;
+        const float speed = std::max(1.f, std::abs(player->m_playerSpeed));
+        const float takeoffWindow = std::clamp(speed * 4.5f + pr.size.width * 0.15f,
+            34.f, 76.f);
+        if (edgeGap < -3.f || edgeGap > takeoffWindow) return false;
 
         float bestStart = 100000.f;
         for (auto* object : CCArrayExt<GameObject*>(m_objects)) {
@@ -391,19 +424,15 @@ class $modify(AIPlayerPlayLayer, PlayLayer) {
     // (PlayerObject*, GameObject*) parameters. Identify the actual victim
     // before delegating to the engine's dual-death routine.
     void destroyPlayer(PlayerObject* player, GameObject* object) {
-        const bool companionHit = m_fields->playWithMe && m_gameState.m_isDualMode &&
-            m_player1 && m_player2 && !m_player1->m_isDead &&
-            (player == m_player2 ||
-             (m_player2->m_maybeIsColliding && !m_player1->m_maybeIsColliding));
-        if (companionHit) {
-            m_player2->playerDestroyed(true);
-            m_player2->setVisible(false);
-            m_player2->releaseButton(static_cast<PlayerButton>(1));
-            m_player2->m_maybeIsColliding = false;
+        auto companion = getCompanion();
+        if (m_fields->playWithMe && companion && player == companion) {
+            companion->playerDestroyed(true);
+            companion->setVisible(false);
+            companion->releaseButton(static_cast<PlayerButton>(1));
             m_fields->companionJumpHeld = false;
             m_fields->companionActive = false;
             m_fields->companionFailed = true;
-            log::info("[AIPlayer][COMPANION] Isolated player-2 collision.");
+            log::info("[AIPlayer][COMPANION] Independent player died; primary player unaffected.");
             return;
         }
         PlayLayer::destroyPlayer(player, object);
@@ -431,7 +460,8 @@ class $modify(AIPlayerPlayLayer, PlayLayer) {
         if (m_fields->playWithMe) {
             if (!m_fields->companionActive && !m_fields->companionFailed) createCompanion();
             updateCompanion();
-        } else if (m_fields->companionForcedDual) {
+            stepCompanion(dt);
+        } else if (m_fields->companionPlayer) {
             removeCompanion();
         }
 
@@ -488,5 +518,5 @@ class $modify(AIPlayerPlayLayer, PlayLayer) {
 };
 
 $on_mod(Loaded) {
-    log::info("AI Player v0.9.2 loaded. Separated companion spawn and range-aware gap timing enabled.");
+    log::info("AI Player v1.0.0 loaded. Independent companion physics and adaptive platform-gap timing enabled.");
 }
