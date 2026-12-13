@@ -5,9 +5,9 @@
   },
   "id": "halefer0.ai-player",
   "name": "AI Player",
-  "version": "v0.4.1",
+  "version": "v0.5.0",
   "developer": "Halefer0",
-  "description": "Play For Me and Play With Me modes, configurable agents, and improved Cube hazard anticipation.",
+  "description": "Play For Me and Play With Me with an independent companion avatar and geometry-aware Cube hazard timing.",
   "settings": {
     "agents-title": {
       "type": "title",
