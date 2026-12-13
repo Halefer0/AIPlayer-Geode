@@ -5,9 +5,9 @@
     },
     "id": "halefer0.ai-player",
     "name": "AI Player",
-    "version": "v1.1.0",
+    "version": "v1.2.0",
     "developer": "Halefer0",
-    "description": "Reworked gap sensing, measured horizontal motion and independent companion physics.",
+    "description": "Predictive gap sensing, longer timed jump inputs and corrected independent companion world-space tracking.",
     "settings": {
         "agents-title": {
             "type": "title",
