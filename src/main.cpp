@@ -233,7 +233,7 @@ class $modify(AIPlayerPlayLayer, PlayLayer) {
         // P2's death, suppress only that matching event. P1 still dies to
         // independent hazards, spikes and ordinary level collisions.
         if (m_fields->playWithMe && player == m_player1 &&
-            m_fields->companionFailed &&
+            m_fields->companionFailed && object &&
             object == m_fields->companionDeathObject) {
             log::info("[AIPlayer][COMPANION] Suppressed matching dual-mode death propagation to P1");
             return;
