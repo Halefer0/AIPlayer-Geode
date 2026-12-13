@@ -5,7 +5,7 @@
     },
     "id": "halefer0.ai-player",
     "name": "AI Player",
-    "version": "v1.6.0",
+    "version": "v1.7.0",
     "developer": "Halefer0",
     "description": "Uses Geometry Dash runtime physics and collision simulation for jump decisions, with an independently simulated companion PlayerObject.",
     "settings": {
