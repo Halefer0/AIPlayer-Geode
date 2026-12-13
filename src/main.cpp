@@ -6,7 +6,7 @@
 
 using namespace geode::prelude;
 
-// AI Player v0.9.0
+// AI Player v0.9.1
 // Uses predictive platform-edge detection and isolates companion death handling.
 class $modify(AIPlayerPlayLayer, PlayLayer) {
     struct Fields {
@@ -361,13 +361,15 @@ class $modify(AIPlayerPlayLayer, PlayLayer) {
         }
     }
 
-    // Correct GD 2.2091 signature: destroyPlayer() has no arguments.
-    // Detect a collision exclusive to the AI's second player before the
-    // original routine unconditionally destroys player 1 and then player 2.
-    void destroyPlayer() {
-        if (m_fields->playWithMe && m_gameState.m_isDualMode &&
+    // Geode's generated 2.2091 binding exposes destroyPlayer with
+    // (PlayerObject*, GameObject*) parameters. Identify the actual victim
+    // before delegating to the engine's dual-death routine.
+    void destroyPlayer(PlayerObject* player, GameObject* object) {
+        const bool companionHit = m_fields->playWithMe && m_gameState.m_isDualMode &&
             m_player1 && m_player2 && !m_player1->m_isDead &&
-            m_player2->m_maybeIsColliding && !m_player1->m_maybeIsColliding) {
+            (player == m_player2 ||
+             (m_player2->m_maybeIsColliding && !m_player1->m_maybeIsColliding));
+        if (companionHit) {
             m_player2->playerDestroyed(true);
             m_player2->setVisible(false);
             m_player2->releaseButton(static_cast<PlayerButton>(1));
@@ -378,7 +380,7 @@ class $modify(AIPlayerPlayLayer, PlayLayer) {
             log::info("[AIPlayer][COMPANION] Isolated player-2 collision.");
             return;
         }
-        PlayLayer::destroyPlayer();
+        PlayLayer::destroyPlayer(player, object);
     }
 
     void postUpdate(float dt) {
