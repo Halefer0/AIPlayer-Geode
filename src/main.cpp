@@ -12,7 +12,7 @@
 
 using namespace geode::prelude;
 
-// AI Player v1.8.0
+// AI Player v1.9.0
 // Branch-isolated runtime collision simulation and an independently ticked companion PlayerObject.
 class AIPlayerPlayLayer;
 static AIPlayerPlayLayer* g_aiPlayerLayer = nullptr;
@@ -544,22 +544,22 @@ class $modify(AIPlayerPlayLayer, PlayLayer) {
         baseline.stopOnNewOrb = false;
         const auto baseResult = pib::Simulator::get().run(this, sim, baseline);
 
-        if (baseResult.outcome != pib::SimOutcome::Died) {
-            // Unknown is not evidence of danger. It means this simulator could
-            // not model a touched object/trigger or could not prove a landing.
-            // Never turn uncertainty into an invented jump: wait for a later,
-            // conclusive observation instead.
+        if (baseResult.outcome != pib::SimOutcome::Died &&
+            baseResult.outcome != pib::SimOutcome::Fell) {
+            // Survived means a stable landing was proven. Unknown means the
+            // simulation touched an unsupported object/trigger. Neither case
+            // authorizes a speculative jump.
             if (baseResult.outcome == pib::SimOutcome::Survived) {
-                log::info("[AIPlayer][SIM] no jump: no-input path is already safe");
+                log::info("[AIPlayer][SIM] no jump: no-input path has a stable landing");
             } else {
-                log::info("[AIPlayer][SIM] no jump: baseline is Unknown; refusing speculative input");
+                log::info("[AIPlayer][SIM] no jump: unsupported/unknown interaction; waiting");
             }
             return false;
         }
 
-        // Search delayed takeoffs only after the no-input branch has actually
-        // died in Geometry Dash's collision pipeline. Each candidate starts
-        // from a fresh player snapshot and restored level-object state.
+        // Search delayed takeoffs when GD's no-input trajectory either dies
+        // or remains airborne through the horizon without a stable landing.
+        // Unsupported-object Unknown outcomes are still rejected above.
         for (int delay = 0; delay <= 24; ++delay) {
             pib::SimRequest candidate;
             candidate.source = player;
@@ -581,7 +581,8 @@ class $modify(AIPlayerPlayLayer, PlayLayer) {
             }
         }
 
-        log::info("[AIPlayer][SIM] no candidate reached a stable landing; refusing jump");
+        log::info("[AIPlayer][SIM] no candidate reached a stable landing; baselineOutcome={}",
+            static_cast<int>(baseResult.outcome));
         return false;
     }
 
@@ -848,5 +849,5 @@ class $modify(AIPlayerPhysicsEffect, EffectGameObject) {
 };
 
 $on_mod(Loaded) {
-    log::info("AI Player v1.8.0 loaded. Branch-isolated runtime physics simulation and independent companion enabled.");
+    log::info("AI Player v1.9.0 loaded. Fall-aware runtime physics simulation and independent companion enabled.");
 }
