@@ -5,9 +5,9 @@
   },
   "id": "halefer0.ai-player",
   "name": "AI Player",
-  "version": "v0.9.1",
+  "version": "v0.9.2",
   "developer": "Halefer0",
-  "description": "Cube hazard prediction using live velocity and player-specific AI companion death handling.",
+  "description": "Separated AI companion spawn and range-aware Cube gap-jump timing.",
   "settings": {
     "agents-title": {
       "type": "title",
