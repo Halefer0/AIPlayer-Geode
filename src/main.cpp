@@ -6,7 +6,7 @@
 
 using namespace geode::prelude;
 
-// AI Player v1.5.3
+// AI Player v1.5.4
 // Independent companion simulation with isolated damage handling and landing lookahead.
 class $modify(AIPlayerPlayLayer, PlayLayer) {
     struct Fields {
@@ -320,6 +320,85 @@ class $modify(AIPlayerPlayLayer, PlayLayer) {
         return nearest;
     }
 
+    // Predict a real jump trajectory using the same cube physics constants as
+    // Pathfinder's simulator (240 Hz, speed-dependent jump impulse/gravity).
+    // This rejects platforms that look close in X/Y but would be hit from the side.
+    bool predictsLanding(PlayerObject* player, GameObject* platform, float horizontalSpeed) {
+        if (!player || !platform || horizontalSpeed <= 1.f) return false;
+        if (platform->getType() == GameObjectType::Slope) return true;
+
+        static constexpr float jumpVelocity[5] = {
+            573.481728f, 603.7217172f, 616.681728f, 606.421728f, 606.421728f
+        };
+        static constexpr float gravity[5] = {
+            2747.52f, 2794.1082f, 2786.4f, 2799.36f, 2799.36f
+        };
+        static constexpr float speeds[5] = {
+            251.16008f, 311.58009f, 387.42014f, 468.00014f, 576.00020f
+        };
+
+        int speedIndex = 0;
+        float bestSpeedDelta = std::abs(horizontalSpeed - speeds[0]);
+        for (int i = 1; i < 5; ++i) {
+            const float delta = std::abs(horizontalSpeed - speeds[i]);
+            if (delta < bestSpeedDelta) {
+                bestSpeedDelta = delta;
+                speedIndex = i;
+            }
+        }
+
+        const auto playerRect = player->getObjectRect();
+        const auto platformRect = platform->getObjectRect();
+        const bool upsideDown = player->m_isUpsideDown;
+        const float playerHeight = playerRect.size.height;
+        const float gravFoot = upsideDown ? -playerRect.getMaxY() : playerRect.getMinY();
+        const float platformTop = upsideDown ? -platformRect.getMinY() : platformRect.getMaxY();
+        const float platformBottom = platformTop - platformRect.size.height;
+        const float impulse = jumpVelocity[speedIndex];
+        const float accel = gravity[speedIndex];
+
+        constexpr float step = 1.f / 240.f;
+        constexpr float innerHalf = 4.5f; // Pathfinder's 9x9 inner block hitbox.
+        constexpr float landingClip = 10.f;
+        float previousFoot = gravFoot;
+
+        for (int frame = 1; frame <= 180; ++frame) {
+            const float t = frame * step;
+            const float dx = horizontalSpeed * t;
+            const float left = playerRect.getMinX() + dx;
+            const float right = playerRect.getMaxX() + dx;
+            const float foot = gravFoot + impulse * t - 0.5f * accel * t * t;
+            const float center = foot + playerHeight * 0.5f;
+            const bool horizontalOverlap =
+                right > platformRect.getMinX() && left < platformRect.getMaxX();
+
+            if (horizontalOverlap) {
+                const bool descending = (impulse - accel * t) < 0.f;
+                // Pathfinder's block solver snaps a descending cube onto the
+                // top when its feet are within the 10-unit clip tolerance.
+                if (descending && previousFoot >= platformTop - landingClip &&
+                    foot <= platformTop + 2.f) {
+                    return true;
+                }
+
+                // Match Block::collide's first test: a 9x9 inner hitbox
+                // intersecting the block means a frontal collision, not a landing.
+                const bool innerHitboxOverlap =
+                    center - innerHalf < platformTop &&
+                    center + innerHalf > platformBottom;
+                if (innerHitboxOverlap) return false;
+
+                // Once the feet and the entire player have passed below the
+                // platform's underside, this platform can no longer be landed on.
+                if (foot + playerHeight < platformBottom - 2.f) return false;
+            }
+
+            if (t > (2.f * impulse / accel) && !horizontalOverlap) return false;
+            previousFoot = foot;
+        }
+        return false;
+    }
+
     // Sample support beneath the player's CENTER. Sampling the leading edge
     // loses the platform as soon as half the Cube overhangs it, too late to jump.
     bool findGapAhead(PlayerObject* player, GameObject*& landingPlatform,
@@ -350,20 +429,20 @@ class $modify(AIPlayerPlayLayer, PlayLayer) {
         };
 
         GameObject* currentSupport = nullptr;
-        // Prefer the exact support object recorded by GD's collision solver.
-        // Proximity-only sampling can mistake a nearby lower floor for the
-        // surface the player is actually standing on.
+        // Never trust m_lastGroundObject by itself: it can still reference the
+        // previous platform after the player has started falling.
+        const bool grounded = player->m_isOnGround || player->m_touchingGround ||
+            (player->m_collisionLogBottom &&
+             player->m_collisionLogBottom->count() > 0);
+        if (!grounded) return false;
+
         auto actualSupport = player->m_lastGroundObject;
         if (actualSupport && isSupportObject(actualSupport) &&
             !actualSupport->m_isDisabled && !actualSupport->m_isGroupDisabled &&
             actualSupport->isVisible()) {
             currentSupport = actualSupport;
-        } else {
-            const bool grounded = player->m_isOnGround || player->m_touchingGround ||
-                (player->m_collisionLogBottom &&
-                 player->m_collisionLogBottom->count() > 0);
-            if (!grounded || !supportAt(centerX, currentSupport, 14.f))
-                return false;
+        } else if (!supportAt(centerX, currentSupport, 14.f)) {
+            return false;
         }
         const float supportTop = currentSupport->getObjectRect().getMaxY();
         if (std::abs(supportTop - footY) > 14.f) return false;
@@ -401,10 +480,15 @@ class $modify(AIPlayerPlayLayer, PlayLayer) {
 
         bool gapOpened = false;
         GameObject* nextPlatform = nullptr;
+        GameObject* lastRejectedCandidate = nullptr;
+        const float measuredSpeed = static_cast<float>(
+            std::abs(player->getCurrentXVelocity()));
+        const float configuredSpeed = std::abs(
+            player->m_playerSpeed * player->m_speedMultiplier);
+        const float predictionSpeed = std::max(1.f,
+            std::max(measuredSpeed, configuredSpeed * 0.20f));
+
         for (float x = supportRight + 2.f; x <= supportRight + 300.f; x += 2.f) {
-            // Keep the v1.3 sensing range: a 140-unit vertical search detects
-            // the next platform reliably. A lower floor is not a landing target
-            // for this jump; skip it and keep scanning for the next same/higher deck.
             GameObject* candidate = nullptr;
             if (!supportAt(x, candidate, 140.f)) {
                 gapOpened = true;
@@ -413,26 +497,24 @@ class $modify(AIPlayerPlayLayer, PlayLayer) {
 
             const auto r = candidate->getObjectRect();
             const float verticalDelta = r.getMaxY() - footY;
-
-            // A lower floor is not the end of the gap: if it is too far
-            // below the takeoff surface, the cube can hit its vertical face
-            // before it has descended enough to land on top.
             if (verticalDelta < -24.f) {
                 gapOpened = true;
                 continue;
             }
             if (!gapOpened) continue;
+            if (candidate == lastRejectedCandidate) continue;
 
             const float gapWidth = r.getMinX() - supportRight;
             if (verticalDelta > 120.f || gapWidth < 2.f || gapWidth > 300.f)
                 continue;
 
-            const float landingDistance = r.getMinX() - pr.getMaxX();
-            const float verticalDrop = std::max(0.f, -verticalDelta);
-            const float minimumApproach = pr.size.width + 12.f +
-                std::sqrt(verticalDrop) * 3.f;
-            if (verticalDrop > 4.f && landingDistance < minimumApproach)
+            // Do not infer reachability from nearby floor geometry. Run a
+            // 240 Hz cube jump prediction and require a top landing before
+            // the 9x9 inner hitbox can intersect the platform's side.
+            if (!predictsLanding(player, candidate, predictionSpeed)) {
+                lastRejectedCandidate = candidate;
                 continue;
+            }
 
             nextPlatform = candidate;
             break;
@@ -643,5 +725,5 @@ class $modify(AIPlayerPlayLayer, PlayLayer) {
 };
 
 $on_mod(Loaded) {
-    log::info("AI Player v1.5.3 loaded. Uses GD ground contact and tighter takeoff timing.");
+    log::info("AI Player v1.5.4 loaded. Uses Pathfinder-style 240 Hz jump and collision prediction.");
 }
