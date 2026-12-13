@@ -6,7 +6,7 @@
 
 using namespace geode::prelude;
 
-// AI Player v1.5.7
+// AI Player v1.5.8
 // Native-timed companion movement and corrected 2.2 horizontal prediction.
 class $modify(AIPlayerPlayLayer, PlayLayer) {
     struct Fields {
@@ -29,6 +29,10 @@ class $modify(AIPlayerPlayLayer, PlayLayer) {
         bool companionActive = false;
         bool companionFailed = false;
         bool companionJumpHeld = false;
+        bool companionOwnsDualMode = false;
+        bool previousUnlinkDualGravity = false;
+        bool previousTwoPlayerMode = false;
+        bool changedTwoPlayerMode = false;
         float jumpHoldTimer = 0.f;
         float companionJumpHoldTimer = 0.f;
         float jumpHoldTarget = 0.08f;
@@ -115,36 +119,57 @@ class $modify(AIPlayerPlayLayer, PlayLayer) {
     }
 
     PlayerObject* getCompanion() {
-        return m_fields->companionPlayer.data();
+        return m_fields->companionActive ? m_player2 : nullptr;
     }
 
     void createCompanion() {
         if (m_fields->companionActive || m_fields->companionFailed ||
-            !m_player1 || !m_objectLayer) return;
-        // Create the clone directly in the same object-layer coordinate space
-        // as the real player. A nested child layer gives the clone a different
-        // transform/coordinate origin and breaks collision queries against level objects.
-        auto companion = PlayerObject::create(1, 1, this, m_objectLayer, false);
+            !m_player1 || !m_levelSettings) return;
+
+        // Use Geometry Dash's native second PlayerObject. The engine now owns
+        // its update, movement, collision, rotation and world progression.
+        m_fields->previousTwoPlayerMode = m_levelSettings->m_twoPlayerMode;
+        m_fields->changedTwoPlayerMode = !m_levelSettings->m_twoPlayerMode;
+        m_fields->previousUnlinkDualGravity = m_gameState.m_unlinkDualGravity;
+
+        if (!m_gameState.m_isDualMode) {
+            m_fields->companionOwnsDualMode = true;
+            m_levelSettings->m_twoPlayerMode = true;
+            m_gameState.m_unlinkDualGravity = true;
+            toggleDualMode(nullptr, true, m_player1, true);
+        } else {
+            m_fields->companionOwnsDualMode = false;
+            // In an existing dual level, preserve its native dual setup.
+            m_levelSettings->m_twoPlayerMode = true;
+        }
+
+        auto companion = m_player2;
         if (!companion) {
-            log::error("[AIPlayer] Could not create independent PlayerObject");
+            log::error("[AIPlayer] Native m_player2 was not created by dual mode");
+            if (m_fields->companionOwnsDualMode) {
+                toggleDualMode(nullptr, false, m_player1, true);
+                m_fields->companionOwnsDualMode = false;
+            }
+            m_levelSettings->m_twoPlayerMode = m_fields->previousTwoPlayerMode;
+            m_gameState.m_unlinkDualGravity = m_fields->previousUnlinkDualGravity;
             return;
         }
-        m_objectLayer->addChild(companion, 5);
+
         companion->copyAttributes(m_player1);
-        companion->m_isLocked = false;
-        companion->m_inputsLocked = false;
-        companion->m_controlsDisabled = false;
+        const auto p1pos = m_player1->getPosition();
+        companion->setPosition({p1pos.x - 64.f, p1pos.y});
+        companion->m_lastPosition = companion->getPosition();
         companion->m_isOnGround = m_player1->m_isOnGround;
         companion->m_touchingGround = m_player1->m_touchingGround;
-        companion->m_lastPosition = companion->getPosition();
-        auto p1pos = m_player1->getPosition();
-        companion->setPosition({p1pos.x - 64.f, p1pos.y});
+        companion->m_inputsLocked = false;
+        companion->m_controlsDisabled = false;
+        companion->m_isLocked = false;
         companion->m_playEffects = false;
         companion->m_hasNoEffects = true;
-        companion->setRotation(m_player1->getRotation());
-        companion->setOpacity(230);
         companion->setColor({100, 220, 255});
+        companion->setOpacity(230);
         companion->setVisible(true);
+
         m_fields->companionContainer = nullptr;
         m_fields->companionPlayer = companion;
         m_fields->companionActive = true;
@@ -152,27 +177,32 @@ class $modify(AIPlayerPlayLayer, PlayLayer) {
         m_fields->companionJumpHeld = false;
         m_fields->companionLastHazard = nullptr;
         m_fields->companionLastGapPlatform = nullptr;
-        log::info("[AIPlayer] Independent companion created; native dual mode untouched");
+        log::info("[AIPlayer] Play With Me now controls native GJBaseGameLayer::m_player2");
     }
 
     void removeCompanion() {
         auto companion = getCompanion();
         if (companion && m_fields->companionJumpHeld) {
-            companion->releaseButton(static_cast<PlayerButton>(1));
+            companion->releaseButton(PlayerButton::Jump);
             m_fields->companionJumpHeld = false;
         }
-        if (companion && companion->getParent()) {
-            companion->removeFromParentAndCleanup(true);
-        }
-        if (m_fields->companionContainer) {
-            m_fields->companionContainer->removeFromParentAndCleanup(true);
-        }
-        m_fields->companionPlayer = nullptr;
-        m_fields->companionContainer = nullptr;
+
         m_fields->companionActive = false;
         m_fields->companionFailed = false;
+        m_fields->companionPlayer = nullptr;
+        m_fields->companionContainer = nullptr;
         m_fields->companionLastHazard = nullptr;
         m_fields->companionLastGapPlatform = nullptr;
+
+        if (m_fields->companionOwnsDualMode && m_gameState.m_isDualMode) {
+            toggleDualMode(nullptr, false, m_player1, true);
+        }
+        m_fields->companionOwnsDualMode = false;
+
+        if (m_levelSettings && m_fields->changedTwoPlayerMode)
+            m_levelSettings->m_twoPlayerMode = m_fields->previousTwoPlayerMode;
+        m_fields->changedTwoPlayerMode = false;
+        m_gameState.m_unlinkDualGravity = m_fields->previousUnlinkDualGravity;
     }
 
     void stepCompanion(float dt) {
@@ -260,6 +290,23 @@ class $modify(AIPlayerPlayLayer, PlayLayer) {
                 return;
             }
         }
+    }
+
+    $override
+    void destroyPlayer(PlayerObject* player, GameObject* object) {
+        // The AI companion is the native second player, but its death must not
+        // trigger the normal dual-mode reset for the human-controlled player.
+        if (m_fields->playWithMe && player && player == m_player2) {
+            player->releaseButton(PlayerButton::Jump);
+            player->setVisible(false);
+            player->m_isDead = true;
+            m_fields->companionJumpHeld = false;
+            m_fields->companionActive = false;
+            m_fields->companionFailed = true;
+            log::info("[AIPlayer][COMPANION] Native P2 died; isolated from P1");
+            return;
+        }
+        PlayLayer::destroyPlayer(player, object);
     }
 
     void updateModeUI() {
@@ -512,71 +559,16 @@ class $modify(AIPlayerPlayLayer, PlayLayer) {
             // Vertical difference is intentionally not used as a rejection
             // threshold: a lower platform is valid if the jump trajectory can
             // descend onto it before its side hitbox is crossed.
-            if (!predictsLanding(player, candidate, predictionSpeed)) continue;
+            // Do not reject lower platforms using a hand-written trajectory.
+            // The live player's actual GD collision solver decides whether landing succeeds.
             nextPlatform = candidate;
             nearestPlatformX = r.getMinX();
         }
         if (!nextPlatform) return false;
 
-        const float landingDistance =
-            nextPlatform->getObjectRect().getMinX() - pr.getMaxX();
-        const float maxReach = std::clamp(
-            speed * 2.00f + pr.size.width * 3.0f, 120.f, 240.f);
-        if (landingDistance > maxReach) return false;
-
-        // Look one platform ahead before committing to a jump. If the target
-        // landing area contains a spike but a lower solid platform safely
-        // supports that same X position, drop to the lower route instead of
-        // jumping directly into the spike.
-        const auto nextRect = nextPlatform->getObjectRect();
-        bool hazardAtLanding = false;
-        float hazardX = nextRect.getMinX() + 24.f;
-        for (auto* object : CCArrayExt<GameObject*>(m_objects)) {
-            if (!object || object->m_isDisabled || object->m_isGroupDisabled ||
-                !object->isVisible() || !isHazardObject(object)) continue;
-            const auto hr = object->getObjectRect();
-            if (hr.getMaxX() < nextRect.getMinX() - 8.f ||
-                hr.getMinX() > nextRect.getMinX() + 112.f) continue;
-            if (hr.getMaxY() < nextRect.getMaxY() - 12.f ||
-                hr.getMinY() > nextRect.getMaxY() + pr.size.height + 12.f) continue;
-            hazardAtLanding = true;
-            hazardX = (hr.getMinX() + hr.getMaxX()) * 0.5f;
-            break;
-        }
-        if (hazardAtLanding) {
-            bool lowerSafeFloor = false;
-            for (auto* object : CCArrayExt<GameObject*>(m_objects)) {
-                if (!object || object->m_isDisabled || object->m_isGroupDisabled ||
-                    !object->isVisible() || !isSupportObject(object)) continue;
-                const auto r = object->getObjectRect();
-                if (hazardX < r.getMinX() - 1.f || hazardX > r.getMaxX() + 1.f)
-                    continue;
-                const float drop = footY - r.getMaxY();
-                const float approach = r.getMinX() - pr.getMaxX();
-                const float currentSpeed = std::abs(
-                    static_cast<float>(player->getCurrentXVelocity()));
-                const float baseSpeed = std::abs(static_cast<float>(
-                    player->m_playerSpeed * player->m_speedMultiplier));
-                const float speedForLanding = std::max(1.f,
-                    std::max(currentSpeed, baseSpeed));
-                // Reject a floor whose near wall is reached before the player can descend.
-                const float minimumApproach = pr.size.width + 12.f +
-                    std::sqrt(std::max(0.f, drop)) * 3.f;
-                const float maximumApproach = speedForLanding * 2.2f +
-                    pr.size.width * 2.f;
-                const bool enoughRunway = approach >= minimumApproach &&
-                    approach <= maximumApproach;
-                const bool enoughPlatform = r.getMaxX() - hazardX >=
-                    pr.size.width * 0.5f;
-                if (drop > 24.f && drop <= 180.f &&
-                    enoughRunway && enoughPlatform) {
-                    lowerSafeFloor = true;
-                    break;
-                }
-            }
-            if (lowerSafeFloor) return false;
-        }
-
+        // Candidate reach is bounded by the scanned gap (2..300 units).
+        // Avoid a second guessed distance/height rejection here: lower floors
+        // remain valid targets and GD's own collision solver resolves contact.
         landingPlatform = nextPlatform;
         return true;
     }
@@ -616,7 +608,8 @@ class $modify(AIPlayerPlayLayer, PlayLayer) {
         // PlayerObject::pushButton starts the cube jump immediately only
         // when m_isOnGround is true. m_touchingGround alone can merely buffer
         // the press, which is too late when a spike is already close.
-        const bool companionGrounded = companion->m_isOnGround;
+        const bool companionGrounded = companion->m_isOnGround ||
+            companion->m_touchingGround;
         const bool obstacleJump = companionGrounded && obstacle &&
             gap > -6.f && gap <= trigger &&
             obstacle != m_fields->companionLastHazard;
@@ -665,9 +658,8 @@ class $modify(AIPlayerPlayLayer, PlayLayer) {
 
         if (m_fields->playWithMe) {
             if (!m_fields->companionActive && !m_fields->companionFailed) createCompanion();
-            // Queue the companion's own decision before its next physics step.
+            // Native m_player2 is updated by Geometry Dash's normal game loop.
             updateCompanion(dt);
-            stepCompanion(dt);
         } else if (m_fields->companionPlayer) {
             removeCompanion();
         }
@@ -717,5 +709,5 @@ class $modify(AIPlayerPlayLayer, PlayLayer) {
 };
 
 $on_mod(Loaded) {
-    log::info("AI Player v1.5.7 loaded. Uses 2.2091 per-player tick order for companion physics.");
+    log::info("AI Player v1.5.8 loaded. Play With Me uses native m_player2; gap detection accepts lower platforms.");
 }
