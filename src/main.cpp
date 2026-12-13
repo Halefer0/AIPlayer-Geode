@@ -481,12 +481,12 @@ class $modify(AIPlayerPlayLayer, PlayLayer) {
         bool gapOpened = false;
         GameObject* nextPlatform = nullptr;
         GameObject* lastRejectedCandidate = nullptr;
-        const float measuredSpeed = static_cast<float>(
+        const float trajectoryMeasuredSpeed = static_cast<float>(
             std::abs(player->getCurrentXVelocity()));
-        const float configuredSpeed = std::abs(
+        const float trajectoryConfiguredSpeed = std::abs(
             player->m_playerSpeed * player->m_speedMultiplier);
         const float predictionSpeed = std::max(1.f,
-            std::max(measuredSpeed, configuredSpeed * 0.20f));
+            std::max(trajectoryMeasuredSpeed, trajectoryConfiguredSpeed * 0.20f));
 
         for (float x = supportRight + 2.f; x <= supportRight + 300.f; x += 2.f) {
             GameObject* candidate = nullptr;
