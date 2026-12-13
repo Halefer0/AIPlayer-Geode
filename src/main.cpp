@@ -517,10 +517,14 @@ class $modify(AIPlayerPlayLayer, PlayLayer) {
         auto sim = m_fields->simulatorPlayer.data();
         if (!player || !sim) return false;
 
+        // Compare both branches at the SAME simulated time. Stopping the
+        // jump branch on landing but letting the no-input branch continue
+        // makes the baseline travel farther simply because it ran longer;
+        // that caused every safe jump to be rejected.
         pib::SimRequest baseline;
         baseline.source = player;
-        baseline.horizon = 160;
-        baseline.stopOnLanding = true;
+        baseline.horizon = 120;
+        baseline.stopOnLanding = false;
         baseline.stopOnNewOrb = false;
         const auto baseResult = pib::Simulator::get().run(this, sim, baseline);
         const float baseX = pib::Simulator::get().finalX();
@@ -531,8 +535,8 @@ class $modify(AIPlayerPlayLayer, PlayLayer) {
         jump.inputs.push_back({4, false});
         jump.evaluatedTick = 0;
         jump.actWindow = 8;
-        jump.horizon = 160;
-        jump.stopOnLanding = true;
+        jump.horizon = 120;
+        jump.stopOnLanding = false;
         jump.stopOnNewOrb = false;
         const auto jumpResult = pib::Simulator::get().run(this, sim, jump);
         const float jumpX = pib::Simulator::get().finalX();
@@ -540,8 +544,8 @@ class $modify(AIPlayerPlayLayer, PlayLayer) {
         if (!jumpResult.acted || jumpResult.outcome != pib::SimOutcome::Survived)
             return false;
 
-        // A jump is justified only if it prevents a predicted death or gets
-        // past a solid obstruction that stopped the no-input simulation.
+        // Prefer a jump that prevents a predicted death. Otherwise compare
+        // progress over the identical 120-tick horizon.
         if (baseResult.outcome == pib::SimOutcome::Died) return true;
         return baseResult.outcome == pib::SimOutcome::Survived &&
             jumpX > baseX + 12.f;
