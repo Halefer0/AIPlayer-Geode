@@ -15,6 +15,8 @@ class $modify(AIPlayerPlayLayer, PlayLayer) {
         bool jumpHeld = false;
         float hudTimer = 0.f;
         float nearestGap = -1.f;
+        float lastEdgeGap = -1.f;
+        float companionEdgeGap = -1.f;
         unsigned int decisions = 0;
         GameObject* lastJumpHazard = nullptr;
         GameObject* companionLastHazard = nullptr;
@@ -133,6 +135,8 @@ class $modify(AIPlayerPlayLayer, PlayLayer) {
         companion->m_lastPosition = companion->getPosition();
         auto p1pos = m_player1->getPosition();
         companion->setPosition({p1pos.x - 64.f, p1pos.y});
+        companion->m_playEffects = false;
+        companion->m_hasNoEffects = true;
         companion->setRotation(m_player1->getRotation());
         companion->setOpacity(230);
         companion->setColor({100, 220, 255});
@@ -168,56 +172,68 @@ class $modify(AIPlayerPlayLayer, PlayLayer) {
         auto p = getCompanion();
         if (!p || p->m_isDead || !m_fields->companionActive || !m_player1) return;
 
+        // Horizontal motion and vertical physics belong to this PlayerObject.
+        // Only synchronize live movement configuration, never its position.
         p->m_isLocked = false;
         p->m_inputsLocked = false;
         p->m_controlsDisabled = false;
         p->m_playerSpeed = m_player1->m_playerSpeed;
         p->m_speedMultiplier = m_player1->m_speedMultiplier;
         p->m_isGoingLeft = m_player1->m_isGoingLeft;
+        p->m_gravityMod = m_player1->m_gravityMod;
+        p->m_vehicleSize = m_player1->m_vehicleSize;
+        p->m_isUpsideDown = m_player1->m_isUpsideDown;
+        p->m_playEffects = false;
+        p->m_hasNoEffects = true;
 
-        // Match GD 2.2.091's subdivided physics cadence.
-        const float warp = std::max(0.01f, std::min(1.f, m_gameState.m_timeWarp));
-        const int baseSteps = std::clamp(
-            static_cast<int>(std::lround(dt * 60.f / warp * 4.f)), 1, 16);
-        const int steps = std::clamp(baseSteps * 2, 2, 32);
+        // 240 Hz substeps, matching the cadence used by GD trajectory tooling.
+        const float warp = std::clamp(m_gameState.m_timeWarp, 0.01f, 1.f);
+        const int steps = std::clamp(
+            static_cast<int>(std::lround(dt * 240.f / warp)), 1, 16);
         const float subDt = dt / static_cast<float>(steps);
 
         for (int i = 0; i < steps; ++i) {
-            p->m_totalTime += subDt;
-            p->resetTouchedRings(false);
-            p->m_collisionLogTop->removeAllObjects();
-            p->m_collisionLogBottom->removeAllObjects();
-            p->m_collisionLogLeft->removeAllObjects();
-            p->m_collisionLogRight->removeAllObjects();
-            p->m_prevCollisionBottom = p->m_lastCollisionBottom;
-            p->m_prevCollisionTop = p->m_lastCollisionTop;
-            p->m_lastCollisionBottom = -1;
-            p->m_lastCollisionTop = -1;
-            p->m_lastCollisionLeft = -1;
-            p->m_lastCollisionRight = -1;
-            p->updateInternalActions(subDt);
+            if (!p || p->m_isDead) return;
+            if (p->m_collisionLogTop) p->m_collisionLogTop->removeAllObjects();
+            if (p->m_collisionLogBottom) p->m_collisionLogBottom->removeAllObjects();
+            if (p->m_collisionLogLeft) p->m_collisionLogLeft->removeAllObjects();
+            if (p->m_collisionLogRight) p->m_collisionLogRight->removeAllObjects();
+
+            // PlayerObject::update advances its internal actions itself.
+            // Calling updateInternalActions separately double-steps them.
             p->update(subDt);
-            // The final flag reports hazard contact without dispatching
-            // PlayLayer::destroyPlayer, whose virtual hook crashes on Android.
-            const bool hitHazard = checkCollisions(p, subDt, true);
-            if (hitHazard) {
+
+            // Resolve this clone against the real level geometry, but do not
+            // route its damage through PlayLayer's primary-player lifecycle.
+            (void)checkCollisions(p, subDt, true);
+
+            bool hitHazard = false;
+            if (m_objects) {
+                const auto pr = p->getObjectRect();
+                for (auto* object : CCArrayExt<GameObject*>(m_objects)) {
+                    if (!object || object->m_isDisabled || object->m_isGroupDisabled ||
+                        !object->isVisible()) continue;
+                    const auto type = object->getType();
+                    if (type != GameObjectType::Hazard &&
+                        type != GameObjectType::AnimatedHazard) continue;
+                    if (pr.intersectsRect(object->getObjectRect())) {
+                        hitHazard = true;
+                        break;
+                    }
+                }
+            }
+
+            if (hitHazard || p->m_isOutOfBounds) {
                 p->playerDestroyed(true);
                 p->setVisible(false);
-                p->releaseButton(static_cast<PlayerButton>(1));
+                p->releaseButton(PlayerButton::Jump);
                 m_fields->companionJumpHeld = false;
                 m_fields->companionActive = false;
                 m_fields->companionFailed = true;
-                log::info("[AIPlayer][COMPANION] Hazard contact; companion marked dead.");
+                log::info("[AIPlayer][COMPANION] Hazard/out-of-bounds; companion stopped.");
                 return;
             }
-            p->m_lastRotation = p->getRotation();
-            p->updateRotation(subDt);
-            p->m_lastPlayerPos = p->getPosition();
         }
-
-        // Keep a separate vertical trajectory while following the primary
-        // player's horizontal progress in the scrolling level.
-        p->setPositionX(m_player1->getPositionX() - 64.f);
     }
 
     void updateModeUI() {
@@ -242,32 +258,45 @@ class $modify(AIPlayerPlayLayer, PlayLayer) {
         m_fields->status->setString(line.c_str());
     }
 
+    static bool isSupportObject(GameObject* object) {
+        if (!object) return false;
+        const auto type = object->getType();
+        return type == GameObjectType::Solid ||
+            type == GameObjectType::Slope ||
+            type == GameObjectType::Breakable;
+    }
+
+    static bool isHazardObject(GameObject* object) {
+        if (!object) return false;
+        const auto type = object->getType();
+        return type == GameObjectType::Hazard ||
+            type == GameObjectType::AnimatedHazard;
+    }
+
     GameObject* findNearestObstacle(PlayerObject* player, float& gapOut) {
         GameObject* nearest = nullptr;
         float nearestGap = 100000.f;
-        if (!m_objects) {
+        if (!player || !m_objects) {
             gapOut = -1.f;
             return nullptr;
         }
+
         const auto playerRect = player->getObjectRect();
         for (auto* object : CCArrayExt<GameObject*>(m_objects)) {
-            if (!object || object->m_isDisabled || !object->isVisible()) continue;
-            const int type = static_cast<int>(object->m_objectType);
-            // 0 = Solid block, 2 = Hazard. Other object types are not jump targets.
-            if (type != 0 && type != 2) continue;
+            if (!object || object->m_isDisabled || object->m_isGroupDisabled ||
+                !object->isVisible()) continue;
+            if (!isSupportObject(object) && !isHazardObject(object)) continue;
+
             const auto obstacleRect = object->getObjectRect();
-            // Only react to objects whose hitboxes intersect the player's
-            // current vertical lane. This excludes spikes safely underneath
-            // a platform and spikes overhead that are not in the jump path.
             const bool verticalOverlap =
                 obstacleRect.getMaxY() > playerRect.getMinY() + 3.f &&
                 obstacleRect.getMinY() < playerRect.getMaxY() - 3.f;
             if (!verticalOverlap) continue;
 
-            // A solid floor/platform is support, not a wall to jump over.
-            if (type == 0 &&
+            if (isSupportObject(object) &&
                 obstacleRect.getMaxY() <= playerRect.getMinY() + 5.f)
                 continue;
+
             const float gap = obstacleRect.getMinX() - playerRect.getMaxX();
             if (gap >= -6.f && gap < nearestGap) {
                 nearestGap = gap;
@@ -278,8 +307,8 @@ class $modify(AIPlayerPlayLayer, PlayLayer) {
         return nearest;
     }
 
-    // Detect the edge of the platform the player is standing on, then
-    // verify that another reachable platform exists beyond the gap.
+    // Sample support beneath the player's CENTER. Sampling the leading edge
+    // loses the platform as soon as half the Cube overhangs it, too late to jump.
     bool findGapAhead(PlayerObject* player, GameObject*& landingPlatform,
         float& edgeGap) {
         landingPlatform = nullptr;
@@ -289,17 +318,18 @@ class $modify(AIPlayerPlayLayer, PlayLayer) {
 
         const auto pr = player->getObjectRect();
         const float footY = pr.getMinY();
+        const float centerX = (pr.getMinX() + pr.getMaxX()) * 0.5f;
 
         auto supportAt = [&](float x, GameObject*& found) -> bool {
             found = nullptr;
             float bestDelta = 100000.f;
             for (auto* object : CCArrayExt<GameObject*>(m_objects)) {
-                if (!object || object->m_isDisabled || !object->isVisible() ||
-                    static_cast<int>(object->m_objectType) != 0) continue;
+                if (!object || object->m_isDisabled || object->m_isGroupDisabled ||
+                    !object->isVisible() || !isSupportObject(object)) continue;
                 const auto r = object->getObjectRect();
                 if (x < r.getMinX() - 1.f || x > r.getMaxX() + 1.f) continue;
                 const float delta = std::abs(r.getMaxY() - footY);
-                if (delta <= 18.f && delta < bestDelta) {
+                if (delta <= 22.f && delta < bestDelta) {
                     bestDelta = delta;
                     found = object;
                 }
@@ -308,34 +338,36 @@ class $modify(AIPlayerPlayLayer, PlayLayer) {
         };
 
         GameObject* currentSupport = nullptr;
-        if (!supportAt(pr.getMaxX() - 3.f, currentSupport)) return false;
+        if (!supportAt(centerX, currentSupport)) return false;
         float supportRight = currentSupport->getObjectRect().getMaxX();
 
+        // Merge contiguous blocks/slopes into a single takeoff platform.
         bool extended = true;
         while (extended) {
             extended = false;
             for (auto* object : CCArrayExt<GameObject*>(m_objects)) {
-                if (!object || object->m_isDisabled || !object->isVisible() ||
-                    static_cast<int>(object->m_objectType) != 0) continue;
+                if (!object || object->m_isDisabled || object->m_isGroupDisabled ||
+                    !object->isVisible() || !isSupportObject(object)) continue;
                 const auto r = object->getObjectRect();
-                if (std::abs(r.getMaxY() - footY) > 18.f) continue;
-                if (r.getMinX() <= supportRight + 3.f && r.getMaxX() > supportRight) {
+                if (std::abs(r.getMaxY() - footY) > 22.f) continue;
+                if (r.getMinX() <= supportRight + 2.f &&
+                    r.getMaxX() > supportRight + 0.5f) {
                     supportRight = r.getMaxX();
                     extended = true;
                 }
             }
         }
 
-        edgeGap = supportRight - pr.getMaxX();
-        const float speed = std::max(1.f, static_cast<float>(std::abs(
-            player->m_playerSpeed * player->m_speedMultiplier)));
+        edgeGap = supportRight - centerX;
+        const float speed = std::max(1.f, static_cast<float>(
+            std::abs(player->getCurrentXVelocity())));
         const float takeoffWindow = std::clamp(
-            speed * 4.5f + pr.size.width * 0.15f, 36.f, 82.f);
-        if (edgeGap < -4.f || edgeGap > takeoffWindow) return false;
+            speed * 5.f + pr.size.width * 0.35f, 42.f, 96.f);
+        if (edgeGap < -2.f || edgeGap > takeoffWindow) return false;
 
         bool gapOpened = false;
         GameObject* nextPlatform = nullptr;
-        for (float x = supportRight + 4.f; x <= supportRight + 264.f; x += 4.f) {
+        for (float x = supportRight + 2.f; x <= supportRight + 300.f; x += 2.f) {
             GameObject* support = nullptr;
             if (!supportAt(x, support)) {
                 gapOpened = true;
@@ -346,57 +378,20 @@ class $modify(AIPlayerPlayLayer, PlayLayer) {
             const auto r = support->getObjectRect();
             const float verticalDelta = r.getMaxY() - footY;
             const float gapWidth = r.getMinX() - supportRight;
-            if (verticalDelta < -18.f || verticalDelta > 76.f ||
-                gapWidth < 2.f || gapWidth > 264.f) continue;
+            if (verticalDelta < -30.f || verticalDelta > 90.f ||
+                gapWidth < 2.f || gapWidth > 300.f) continue;
             nextPlatform = support;
             break;
         }
-
         if (!nextPlatform) return false;
+
         const float landingDistance =
             nextPlatform->getObjectRect().getMinX() - pr.getMaxX();
         const float maxReach = speed * 30.f + pr.size.width + 24.f;
         if (landingDistance > maxReach) return false;
+
+        landingPlatform = nextPlatform;
         return true;
-    }
-
-    // Frame-by-frame Cube prediction using the live player's measured velocity.
-    int simulateCubeDeathFrame(PlayerObject* player, bool jumpNow) {
-        if (!player || !m_objects) return -1;
-        auto start = player->getObjectRect();
-        float x = start.getMinX(), y = start.getMinY();
-        float vx = std::max(0.1f, std::abs(player->m_playerSpeed));
-        float vy = player->m_yVelocity;
-        bool grounded = player->m_isOnGround;
-        const float w = start.size.width, h = start.size.height;
-        constexpr float gravity = 0.958f, jumpVelocity = 10.5f;
-        constexpr int horizon = 42;
-        for (int frame = 0; frame < horizon; ++frame) {
-            if (frame == 0 && jumpNow && grounded) {
-                vy = jumpVelocity;
-                grounded = false;
-            }
-            if (!grounded) {
-                vy = std::max(-16.f, vy - gravity);
-                y += vy;
-            }
-            x += vx;
-            CCRect predicted(x, y, w, h);
-            for (auto* object : CCArrayExt<GameObject*>(m_objects)) {
-                if (!object || object->m_isDisabled || !object->isVisible()) continue;
-                if (static_cast<int>(object->m_objectType) != 2) continue;
-                if (predicted.intersectsRect(object->getObjectRect())) return frame;
-            }
-        }
-        return -1;
-    }
-
-    bool shouldPredictiveCubeJump(PlayerObject* player) {
-        if (!player || !player->m_isOnGround) return false;
-        const int coastDeath = simulateCubeDeathFrame(player, false);
-        if (coastDeath < 0) return false;
-        const int jumpDeath = simulateCubeDeathFrame(player, true);
-        return jumpDeath < 0 || jumpDeath > coastDeath;
     }
 
     float jumpTriggerDistance(GameObject* obstacle) {
@@ -405,14 +400,11 @@ class $modify(AIPlayerPlayLayer, PlayLayer) {
         const float width = rect.size.width;
         const float height = rect.size.height;
         const int type = static_cast<int>(obstacle->m_objectType);
-        if (type == 0) {
-            // Solid blocks must be cleared before the Cube reaches their side.
-            // Give taller/wider blocks extra reaction distance.
-            return std::clamp(34.f + width * 0.24f + height * 0.12f,
-                42.f, 68.f);
+        if (isSupportObject(obstacle)) {
+            return std::clamp(38.f + width * 0.24f + height * 0.12f,
+                44.f, 76.f);
         }
-        // Spikes keep a shorter, width-aware trigger distance.
-        return std::clamp(18.f + width * 0.34f, 22.f, 38.f);
+        return std::clamp(22.f + width * 0.34f, 26.f, 44.f);
     }
 
     bool isCube(PlayerObject* player) {
@@ -431,22 +423,25 @@ class $modify(AIPlayerPlayLayer, PlayLayer) {
         float platformEdgeGap = -1.f;
         const bool gapAhead = findGapAhead(companion, landingPlatform, platformEdgeGap) &&
             landingPlatform != m_fields->companionLastGapPlatform;
+        m_fields->companionEdgeGap = platformEdgeGap;
+
         const float trigger = jumpTriggerDistance(obstacle);
         const bool obstacleJump = companion->m_isOnGround && obstacle &&
-            gap > -6.f && gap <= trigger &&
+            isHazardObject(obstacle) && gap > -6.f && gap <= trigger &&
             obstacle != m_fields->companionLastHazard;
         const bool shouldJump = obstacleJump || gapAhead;
 
         if (shouldJump && !m_fields->companionJumpHeld) {
-            companion->pushButton(static_cast<PlayerButton>(1));
+            companion->pushButton(PlayerButton::Jump);
             m_fields->companionJumpHeld = true;
             if (obstacleJump) m_fields->companionLastHazard = obstacle;
             if (gapAhead) m_fields->companionLastGapPlatform = landingPlatform;
             ++m_fields->decisions;
-            log::info("[AIPlayer][COMPANION] Choice=JUMP obstacleGap={:.1f} platformEdge={:.1f}",
+            log::info("[AIPlayer][COMPANION] Choice=JUMP hazardGap={:.1f} edge={:.1f}",
                 gap, platformEdgeGap);
-        } else if (m_fields->companionJumpHeld) {
-            companion->releaseButton(static_cast<PlayerButton>(1));
+        } else if (m_fields->companionJumpHeld &&
+            (!companion->m_isOnGround || !shouldJump)) {
+            companion->releaseButton(PlayerButton::Jump);
             m_fields->companionJumpHeld = false;
         }
     }
@@ -482,11 +477,11 @@ class $modify(AIPlayerPlayLayer, PlayLayer) {
             float platformEdgeGap = -1.f;
             const bool gapAhead = findGapAhead(player, landingPlatform, platformEdgeGap) &&
                 landingPlatform != m_fields->lastGapPlatform;
+            m_fields->lastEdgeGap = platformEdgeGap;
             const float trigger = jumpTriggerDistance(hazard);
-            const bool predictedHazardJump = shouldPredictiveCubeJump(player);
-            const bool obstacleJump = predictedHazardJump ||
-                (player->m_isOnGround && hazard && gap > -6.f &&
-                 gap <= trigger && hazard != m_fields->lastJumpHazard);
+            const bool obstacleJump = player->m_isOnGround && hazard &&
+                isHazardObject(hazard) && gap > -6.f &&
+                gap <= trigger && hazard != m_fields->lastJumpHazard;
             const bool shouldJump = obstacleJump || gapAhead;
             if (shouldJump && !m_fields->jumpHeld) {
                 handleButton(true, 1, true);
