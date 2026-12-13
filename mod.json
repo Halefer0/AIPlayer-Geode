@@ -5,9 +5,9 @@
   },
   "id": "halefer0.ai-player",
   "name": "AI Player",
-  "version": "v0.9.0",
+  "version": "v0.9.1",
   "developer": "Halefer0",
-  "description": "Cube hazard prediction using live velocity and improved AI companion collision isolation.",
+  "description": "Cube hazard prediction using live velocity and player-specific AI companion death handling.",
   "settings": {
     "agents-title": {
       "type": "title",
