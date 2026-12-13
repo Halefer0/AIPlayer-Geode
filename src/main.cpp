@@ -6,7 +6,7 @@
 
 using namespace geode::prelude;
 
-// AI Player v1.0.4
+// AI Player v1.3.0
 // Independent companion PlayerObject with its own substep physics and collision pass.
 class $modify(AIPlayerPlayLayer, PlayLayer) {
     struct Fields {
@@ -121,17 +121,15 @@ class $modify(AIPlayerPlayLayer, PlayLayer) {
     void createCompanion() {
         if (m_fields->companionActive || m_fields->companionFailed ||
             !m_player1 || !m_objectLayer) return;
-        auto container = CCLayer::create();
-        if (!container) return;
-        container->setVisible(true);
-        m_objectLayer->addChild(container, 5);
-        auto companion = PlayerObject::create(1, 1, this, container, true);
+        // Create the clone directly in the same object-layer coordinate space
+        // as the real player. A nested child layer gives the clone a different
+        // transform/coordinate origin and breaks collision queries against level objects.
+        auto companion = PlayerObject::create(1, 1, this, m_objectLayer, false);
         if (!companion) {
-            container->removeFromParentAndCleanup(true);
             log::error("[AIPlayer] Could not create independent PlayerObject");
             return;
         }
-        container->addChild(companion);
+        m_objectLayer->addChild(companion, 5);
         companion->copyAttributes(m_player1);
         companion->m_isLocked = false;
         companion->m_inputsLocked = false;
@@ -147,7 +145,7 @@ class $modify(AIPlayerPlayLayer, PlayLayer) {
         companion->setOpacity(230);
         companion->setColor({100, 220, 255});
         companion->setVisible(true);
-        m_fields->companionContainer = container;
+        m_fields->companionContainer = nullptr;
         m_fields->companionPlayer = companion;
         m_fields->companionActive = true;
         m_fields->companionFailed = false;
@@ -162,6 +160,9 @@ class $modify(AIPlayerPlayLayer, PlayLayer) {
         if (companion && m_fields->companionJumpHeld) {
             companion->releaseButton(static_cast<PlayerButton>(1));
             m_fields->companionJumpHeld = false;
+        }
+        if (companion && companion->getParent()) {
+            companion->removeFromParentAndCleanup(true);
         }
         if (m_fields->companionContainer) {
             m_fields->companionContainer->removeFromParentAndCleanup(true);
@@ -220,10 +221,12 @@ class $modify(AIPlayerPlayLayer, PlayLayer) {
             // PlayerObject::update advances its internal actions itself.
             // Calling updateInternalActions separately double-steps them.
             p->update(subDt);
+            p->updateRotation(subDt);
 
-            // Resolve this clone against the real level geometry, but do not
-            // route its damage through PlayLayer's primary-player lifecycle.
-            (void)checkCollisions(p, subDt, true);
+            // false is the simulation-safe collision path used by predictive
+            // player simulations. The true path routes collision side effects
+            // through the live gameplay lifecycle and can invalidate the clone.
+            (void)checkCollisions(p, subDt, false);
 
             bool hitHazard = false;
             if (m_objects) {
@@ -355,14 +358,20 @@ class $modify(AIPlayerPlayLayer, PlayLayer) {
         };
 
         GameObject* currentSupport = nullptr;
-        if (!supportAt(centerX, currentSupport, 22.f)) return false;
+        // Geometry Dash's grounded flags can briefly be false at a platform
+        // edge. Use a wider geometric tolerance and the bottom collision log;
+        // never require near-zero velocity to recognise the takeoff surface.
+        if (!supportAt(centerX, currentSupport, 64.f)) {
+            bool bottomContact = player->m_isOnGround || player->m_touchingGround;
+            if (player->m_collisionLogBottom && player->m_collisionLogBottom->count() > 0)
+                bottomContact = true;
+            if (!bottomContact) return false;
+            // Recover the platform under the leading half of the hitbox.
+            if (!supportAt(pr.getMinX() + pr.size.width * 0.25f, currentSupport, 90.f))
+                return false;
+        }
         const float supportTop = currentSupport->getObjectRect().getMaxY();
-        // Trust measured support geometry, not just the game's transient
-        // grounded flag, which can already be false at the platform lip.
-        if (std::abs(supportTop - footY) > 10.f ||
-            ((!player->m_isOnGround && !player->m_touchingGround) &&
-             std::abs(static_cast<float>(player->m_yVelocity)) > 1.5f))
-            return false;
+        if (std::abs(supportTop - footY) > 64.f) return false;
         float supportRight = currentSupport->getObjectRect().getMaxX();
 
         // Merge contiguous blocks/slopes into a single takeoff platform.
@@ -373,7 +382,7 @@ class $modify(AIPlayerPlayLayer, PlayLayer) {
                 if (!object || object->m_isDisabled || object->m_isGroupDisabled ||
                     !object->isVisible() || !isSupportObject(object)) continue;
                 const auto r = object->getObjectRect();
-                if (std::abs(r.getMaxY() - footY) > 22.f) continue;
+                if (std::abs(r.getMaxY() - footY) > 64.f) continue;
                 if (r.getMinX() <= supportRight + 2.f &&
                     r.getMaxX() > supportRight + 0.5f) {
                     supportRight = r.getMaxX();
@@ -391,14 +400,14 @@ class $modify(AIPlayerPlayLayer, PlayLayer) {
             std::max(measuredSpeed, configuredSpeed * 0.20f));
         // Begin the jump early enough for input latency and ascent.
         const float takeoffWindow = std::clamp(
-            speed * 0.65f + pr.size.width * 0.50f, 42.f, 100.f);
+            speed * 0.95f + pr.size.width * 1.10f, 70.f, 140.f);
         if (edgeGap < -2.f || edgeGap > takeoffWindow) return false;
 
         bool gapOpened = false;
         GameObject* nextPlatform = nullptr;
         for (float x = supportRight + 2.f; x <= supportRight + 300.f; x += 2.f) {
             GameObject* support = nullptr;
-            if (!supportAt(x, support, 100.f)) {
+            if (!supportAt(x, support, 140.f)) {
                 gapOpened = true;
                 continue;
             }
@@ -407,7 +416,7 @@ class $modify(AIPlayerPlayLayer, PlayLayer) {
             const auto r = support->getObjectRect();
             const float verticalDelta = r.getMaxY() - footY;
             const float gapWidth = r.getMinX() - supportRight;
-            if (verticalDelta < -30.f || verticalDelta > 90.f ||
+            if (verticalDelta < -90.f || verticalDelta > 120.f ||
                 gapWidth < 2.f || gapWidth > 300.f) continue;
             nextPlatform = support;
             break;
@@ -417,7 +426,7 @@ class $modify(AIPlayerPlayLayer, PlayLayer) {
         const float landingDistance =
             nextPlatform->getObjectRect().getMinX() - pr.getMaxX();
         const float maxReach = std::clamp(
-            speed * 1.60f + pr.size.width * 2.5f, 90.f, 180.f);
+            speed * 2.00f + pr.size.width * 3.0f, 120.f, 240.f);
         if (landingDistance > maxReach) return false;
 
         landingPlatform = nextPlatform;
@@ -553,5 +562,5 @@ class $modify(AIPlayerPlayLayer, PlayLayer) {
 };
 
 $on_mod(Loaded) {
-    log::info("AI Player v1.2.0 loaded. Predictive gap sensing, timed jump holds and independent companion tracking enabled.");
+    log::info("AI Player v1.3.0 loaded. Wider platform sensing and simulation-safe independent companion physics enabled.");
 }
