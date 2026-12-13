@@ -564,9 +564,13 @@ class $modify(AIPlayerPlayLayer, PlayLayer) {
         // Match the real 55 ms jump hold. Four simulator ticks were only ~16.7 ms
         // at 240 Hz and produced a much shorter, physically different jump.
         const int holdTicks = std::clamp(static_cast<int>(std::ceil(0.055f / tickSeconds)), 1, 32);
-        log::info("[AIPlayer][SIM] baseline={} holdTicks={} tickSeconds={:.5f}",
-            static_cast<int>(baseResult.outcome), holdTicks, tickSeconds);
+        log::info("[AIPlayer][SIM] baseline={} holdTicks={} tickSeconds={:.5f} start=({:.2f},{:.2f}) end=({:.2f},{:.2f})",
+            static_cast<int>(baseResult.outcome), holdTicks, tickSeconds,
+            player->getPositionX(), player->getPositionY(),
+            pib::Simulator::get().finalX(), pib::Simulator::get().finalY());
 
+        int actedCandidates = 0;
+        int survivedCandidates = 0;
         for (int delay = 0; delay <= 24; ++delay) {
             pib::SimRequest candidate;
             candidate.source = player;
@@ -579,17 +583,19 @@ class $modify(AIPlayerPlayLayer, PlayLayer) {
             candidate.stopOnNewOrb = false;
 
             const auto result = pib::Simulator::get().run(this, sim, candidate);
+            if (result.acted) ++actedCandidates;
+            if (result.outcome == pib::SimOutcome::Survived) ++survivedCandidates;
             if (result.outcome == pib::SimOutcome::Survived && result.acted) {
                 delayTicks = delay;
-                log::info("[AIPlayer][SIM] stable landing found delay={} baseOutcome={} jumpOutcome={}",
-                    delay, static_cast<int>(baseResult.outcome),
-                    static_cast<int>(result.outcome));
+                log::info("[AIPlayer][SIM] ACCEPT delay={} outcome={} acted={} end=({:.2f},{:.2f})",
+                    delay, static_cast<int>(result.outcome), result.acted,
+                    pib::Simulator::get().finalX(), pib::Simulator::get().finalY());
                 return true;
             }
         }
 
-        log::info("[AIPlayer][SIM] no candidate reached a stable landing; baselineOutcome={} holdTicks={}",
-            static_cast<int>(baseResult.outcome), holdTicks);
+        log::warn("[AIPlayer][SIM] REJECT all candidates: baseline={} actedCandidates={}/25 survivedCandidates={}/25",
+            static_cast<int>(baseResult.outcome), actedCandidates, survivedCandidates);
         return false;
     }
 
