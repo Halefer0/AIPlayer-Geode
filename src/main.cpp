@@ -716,8 +716,7 @@ class $modify(AIPlayerPhysicsLayer, GJBaseGameLayer) {
                 if (type == GameObjectType::Solid ||
                     type == GameObjectType::Hazard ||
                     type == GameObjectType::AnimatedHazard ||
-                    type == GameObjectType::Slope ||
-                    type == GameObjectType::Breakable) {
+                    type == GameObjectType::Slope) {
                     filtered.push_back(object);
                 }
             }
