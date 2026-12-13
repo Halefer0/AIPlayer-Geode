@@ -5,7 +5,7 @@
   },
   "id": "halefer0.ai-player",
   "name": "AI Player",
-  "version": "v0.2.0",
+  "version": "v0.3.0",
   "developer": "Halefer0",
-  "description": "Real-time Geometry Dash player telemetry foundation for an independent learning AI."
+  "description": "First playable autonomous Cube AI prototype with an in-game Play For Me toggle."
 }
