@@ -197,7 +197,19 @@ class $modify(AIPlayerPlayLayer, PlayLayer) {
             p->m_lastCollisionRight = -1;
             p->updateInternalActions(subDt);
             p->update(subDt);
-            checkCollisions(p, subDt, false);
+            // The final flag reports hazard contact without dispatching
+            // PlayLayer::destroyPlayer, whose virtual hook crashes on Android.
+            const bool hitHazard = checkCollisions(p, subDt, true);
+            if (hitHazard) {
+                p->playerDestroyed(true);
+                p->setVisible(false);
+                p->releaseButton(static_cast<PlayerButton>(1));
+                m_fields->companionJumpHeld = false;
+                m_fields->companionActive = false;
+                m_fields->companionFailed = true;
+                log::info("[AIPlayer][COMPANION] Hazard contact; companion marked dead.");
+                return;
+            }
             p->m_lastRotation = p->getRotation();
             p->updateRotation(subDt);
             p->m_lastPlayerPos = p->getPosition();
@@ -439,24 +451,6 @@ class $modify(AIPlayerPlayLayer, PlayLayer) {
         }
     }
 
-    // Geode's generated 2.2091 binding exposes destroyPlayer with
-    // (PlayerObject*, GameObject*) parameters. Identify the actual victim
-    // before delegating to the engine's dual-death routine.
-    void destroyPlayer(PlayerObject* player, GameObject* object) {
-        auto companion = getCompanion();
-        if (m_fields->playWithMe && companion && player == companion) {
-            companion->playerDestroyed(true);
-            companion->setVisible(false);
-            companion->releaseButton(static_cast<PlayerButton>(1));
-            m_fields->companionJumpHeld = false;
-            m_fields->companionActive = false;
-            m_fields->companionFailed = true;
-            log::info("[AIPlayer][COMPANION] Independent player died; primary player unaffected.");
-            return;
-        }
-        PlayLayer::destroyPlayer(player, object);
-    }
-
     void aiUpdate(float dt) {
         auto player = m_player1;
         if (!player || player->m_isDead) {
@@ -536,5 +530,5 @@ class $modify(AIPlayerPlayLayer, PlayLayer) {
 };
 
 $on_mod(Loaded) {
-    log::info("AI Player v1.0.2 loaded. AI loop scheduled without PlayLayer::postUpdate virtual hook.");
+    log::info("AI Player v1.0.3 loaded. Companion collision handling avoids PlayLayer::destroyPlayer virtual hook.");
 }
