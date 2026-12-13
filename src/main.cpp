@@ -193,7 +193,12 @@ class $modify(AIPlayerPlayLayer, PlayLayer) {
         // icon/vehicle/glow child sprites do not remain black after copyAttributes.
         companion->setCascadeColorEnabled(true);
         companion->setCascadeOpacityEnabled(true);
+        // PlayerObject::update restores these originals every physics tick;
+        // setting only the node tint is immediately overwritten (often to black).
+        companion->m_originalMainColor = {100, 220, 255};
+        companion->m_originalSecondColor = {65, 150, 255};
         companion->setColor({100, 220, 255});
+        companion->setSecondColor({65, 150, 255});
         companion->setOpacity(230);
         companion->setVisible(true);
 
