@@ -11,9 +11,12 @@ namespace pib {
         // Reached a safe end: the horizon, a landing, or a new orb.
         Survived,
         Died,
+        // The player left the ground but did not achieve a stable landing
+        // before the simulation horizon. This is a predicted fall, not an
+        // unsupported-object uncertainty.
+        Fell,
         // Nothing conclusive: hit something the simulation can't model
-        // (portals, teleports, speed changes), or ran out of ticks while
-        // still airborne in a click mode.
+        // (portals, teleports, speed changes).
         Unknown,
     };
 
@@ -39,7 +42,7 @@ namespace pib {
         int horizon = 60;
         // End as Survived after at least 6 airborne ticks followed by 3
         // consecutive grounded ticks; a path that never leaves the ground is
-        // also safe. Running out mid-fall is Unknown.
+        // also safe. Running out mid-fall is Fell.
         bool stopOnLanding = false;
         // End as Survived when the player reaches an orb it wasn't touching
         // at the start: from there the outcome depends on the next click.
