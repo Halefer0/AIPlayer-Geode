@@ -5,9 +5,9 @@
   },
   "id": "halefer0.ai-player",
   "name": "AI Player",
-  "version": "v1.0.0",
+  "version": "v1.0.1",
   "developer": "Halefer0",
-  "description": "Independent AI companion PlayerObject with separate physics and adaptive platform-gap jumping.",
+  "description": "Independent companion with substep physics and sampled platform-gap detection.",
   "settings": {
     "agents-title": {
       "type": "title",
