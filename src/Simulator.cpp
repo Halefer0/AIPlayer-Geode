@@ -13,6 +13,7 @@ namespace pib {
         bool isSimulated(GameObjectType type) {
             switch (type) {
                 case GameObjectType::Solid:
+                case GameObjectType::Breakable:
                 case GameObjectType::Hazard:
                 case GameObjectType::AnimatedHazard:
                 case GameObjectType::Slope:
