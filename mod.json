@@ -5,7 +5,7 @@
   },
   "id": "halefer0.ai-player",
   "name": "AI Player",
-  "version": "v0.3.0",
+  "version": "v0.3.1",
   "developer": "Halefer0",
-  "description": "First playable autonomous Cube AI prototype with an in-game Play For Me toggle."
+  "description": "Autonomous Cube prototype with refined hazard sensing and live decision status."
 }
