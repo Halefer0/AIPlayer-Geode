@@ -5,7 +5,7 @@
 
 using namespace geode::prelude;
 
-// AI Player v0.4.0
+// AI Player v0.4.1
 // Cube controller + companion-mode visual prototype.
 class $modify(AIPlayerPlayLayer, PlayLayer) {
     struct Fields {
@@ -191,7 +191,7 @@ class $modify(AIPlayerPlayLayer, PlayLayer) {
         }
         const float t = m_fields->companionJumpTime / 0.34f;
         const float arc = m_fields->companionJumpHeight * 4.f * t * (1.f - t);
-        sprite->setPosition(player->getPositionX(), player->getPositionY() + 46.f + arc);
+        sprite->setPosition({player->getPositionX(), player->getPositionY() + 46.f + arc});
     }
 
     void postUpdate(float dt) {
@@ -262,5 +262,5 @@ class $modify(AIPlayerPlayLayer, PlayLayer) {
 };
 
 $on_mod(Loaded) {
-    log::info("AI Player v0.4.0 loaded. Dual modes and configurable agent profile ready.");
+    log::info("AI Player v0.4.1 loaded. Dual modes and configurable agent profile ready.");
 }
