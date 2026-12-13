@@ -6,9 +6,14 @@
 
 using namespace geode::prelude;
 
-// AI Player v1.5.8
-// Native dual-player companion and edge-based gap decisions.
+// AI Player v1.5.9
+// Native dual-player companion with Globed-style death isolation and safer hazard decisions.
 class $modify(AIPlayerPlayLayer, PlayLayer) {
+    static void onModify(auto& self) {
+        // Match Globed's late destroyPlayer hook so the companion death can be
+        // intercepted before vanilla dual-mode death propagation runs.
+        (void) self.setHookPriority("PlayLayer::destroyPlayer", -9999);
+    }
     struct Fields {
         bool playForMe = false;
         bool playWithMe = false;
@@ -20,6 +25,7 @@ class $modify(AIPlayerPlayLayer, PlayLayer) {
         unsigned int decisions = 0;
         GameObject* lastJumpHazard = nullptr;
         GameObject* companionLastHazard = nullptr;
+        GameObject* companionDeathObject = nullptr;
         Ref<CCMenu> menu;
         Ref<CCMenuItemLabel> playForMeButton;
         Ref<CCMenuItemLabel> playWithMeButton;
@@ -176,6 +182,7 @@ class $modify(AIPlayerPlayLayer, PlayLayer) {
         m_fields->companionFailed = false;
         m_fields->companionJumpHeld = false;
         m_fields->companionLastHazard = nullptr;
+        m_fields->companionDeathObject = nullptr;
         m_fields->companionLastGapPlatform = nullptr;
         log::info("[AIPlayer] Play With Me now controls native GJBaseGameLayer::m_player2");
     }
@@ -192,6 +199,7 @@ class $modify(AIPlayerPlayLayer, PlayLayer) {
         m_fields->companionPlayer = nullptr;
         m_fields->companionContainer = nullptr;
         m_fields->companionLastHazard = nullptr;
+        m_fields->companionDeathObject = nullptr;
         m_fields->companionLastGapPlatform = nullptr;
 
         if (m_fields->companionOwnsDualMode && m_gameState.m_isDualMode) {
@@ -205,19 +213,32 @@ class $modify(AIPlayerPlayLayer, PlayLayer) {
         m_gameState.m_unlinkDualGravity = m_fields->previousUnlinkDualGravity;
     }
 
+    $override
     void destroyPlayer(PlayerObject* player, GameObject* object) {
-        // The AI companion is the native second player, but its death must not
-        // trigger the normal dual-mode reset for the human-controlled player.
+        // Globed-style isolation: intercept the non-primary player before the
+        // vanilla dual-mode handler propagates its death to the other player.
         if (m_fields->playWithMe && player && player == m_player2) {
             player->releaseButton(PlayerButton::Jump);
             player->setVisible(false);
             player->m_isDead = true;
+            m_fields->companionDeathObject = object;
             m_fields->companionJumpHeld = false;
             m_fields->companionActive = false;
             m_fields->companionFailed = true;
-            log::info("[AIPlayer][COMPANION] Native P2 died; isolated from P1");
+            log::info("[AIPlayer][COMPANION] Native P2 death intercepted before dual-mode propagation");
             return;
         }
+
+        // If vanilla dual mode reports the same collision against P1 after
+        // P2's death, suppress only that matching event. P1 still dies to
+        // independent hazards, spikes and ordinary level collisions.
+        if (m_fields->playWithMe && player == m_player1 &&
+            m_fields->companionFailed &&
+            object == m_fields->companionDeathObject) {
+            log::info("[AIPlayer][COMPANION] Suppressed matching dual-mode death propagation to P1");
+            return;
+        }
+
         PlayLayer::destroyPlayer(player, object);
     }
 
@@ -258,6 +279,55 @@ class $modify(AIPlayerPlayLayer, PlayLayer) {
             type == GameObjectType::AnimatedHazard;
     }
 
+    // A solid floor shields the player from hazards underneath it. Do not
+    // treat those spikes as an obstacle while the player is safely standing
+    // on the covering platform.
+    bool isHazardCoveredBySupport(PlayerObject* player, GameObject* hazard) {
+        if (!player || !hazard ||
+            !(player->m_isOnGround || player->m_touchingGround)) return false;
+
+        auto support = player->m_lastGroundObject;
+        if (!support || !isSupportObject(support) ||
+            support->m_isDisabled || support->m_isGroupDisabled ||
+            !support->isVisible()) return false;
+
+        const auto playerRect = player->getObjectRect();
+        const auto supportRect = support->getObjectRect();
+        const auto hazardRect = hazard->getObjectRect();
+        const float footY = playerRect.getMinY();
+
+        if (std::abs(supportRect.getMaxY() - footY) > 14.f) return false;
+        const bool coversHazardHorizontally =
+            hazardRect.getMaxX() > supportRect.getMinX() + 1.f &&
+            hazardRect.getMinX() < supportRect.getMaxX() - 1.f;
+        const bool hazardIsBelowFloor =
+            hazardRect.getMaxY() <= supportRect.getMaxY() + 3.f;
+        return coversHazardHorizontally && hazardIsBelowFloor;
+    }
+
+    // Elevated spikes are not a reason to jump immediately: jumping toward
+    // them can put the cube directly into their hitbox. Hold the decision
+    // until the hazard has passed behind the player.
+    bool hasElevatedHazardAhead(PlayerObject* player) {
+        if (!player || !m_objects) return false;
+        const auto playerRect = player->getObjectRect();
+        const float footY = playerRect.getMinY();
+
+        for (auto* object : CCArrayExt<GameObject*>(m_objects)) {
+            if (!object || object->m_isDisabled || object->m_isGroupDisabled ||
+                !object->isVisible() || !isHazardObject(object)) continue;
+            if (isHazardCoveredBySupport(player, object)) continue;
+
+            const auto hazardRect = object->getObjectRect();
+            const float horizontalGap = hazardRect.getMinX() - playerRect.getMaxX();
+            const bool notPassedYet = hazardRect.getMaxX() >= playerRect.getMinX() - 2.f;
+            const bool withinLookahead = horizontalGap <= 320.f;
+            const bool elevated = hazardRect.getMinY() > footY + 12.f;
+            if (notPassedYet && withinLookahead && elevated) return true;
+        }
+        return false;
+    }
+
     GameObject* findNearestObstacle(PlayerObject* player, float& gapOut) {
         GameObject* nearest = nullptr;
         float nearestGap = 100000.f;
@@ -271,6 +341,7 @@ class $modify(AIPlayerPlayLayer, PlayLayer) {
             if (!object || object->m_isDisabled || object->m_isGroupDisabled ||
                 !object->isVisible()) continue;
             if (!isSupportObject(object) && !isHazardObject(object)) continue;
+            if (isHazardObject(object) && isHazardCoveredBySupport(player, object)) continue;
 
             const auto obstacleRect = object->getObjectRect();
             const bool verticalOverlap =
@@ -432,6 +503,7 @@ class $modify(AIPlayerPlayLayer, PlayLayer) {
         float platformEdgeGap = -1.f;
         const bool gapAhead = findGapAhead(companion, landingPlatform, platformEdgeGap) &&
             landingPlatform != m_fields->companionLastGapPlatform;
+        const bool elevatedHazardAhead = hasElevatedHazardAhead(companion);
         m_fields->companionEdgeGap = platformEdgeGap;
 
         const float trigger = jumpTriggerDistance(obstacle);
@@ -440,10 +512,10 @@ class $modify(AIPlayerPlayLayer, PlayLayer) {
         // the press, which is too late when a spike is already close.
         const bool companionGrounded = companion->m_isOnGround ||
             companion->m_touchingGround;
-        const bool obstacleJump = companionGrounded && obstacle &&
+        const bool obstacleJump = companionGrounded && !elevatedHazardAhead && obstacle &&
             gap > -6.f && gap <= trigger &&
             obstacle != m_fields->companionLastHazard;
-        const bool shouldJump = obstacleJump || gapAhead;
+        const bool shouldJump = !elevatedHazardAhead && (obstacleJump || gapAhead);
 
         if (shouldJump && !m_fields->companionJumpHeld) {
             companion->pushButton(PlayerButton::Jump);
@@ -499,13 +571,14 @@ class $modify(AIPlayerPlayLayer, PlayLayer) {
             float platformEdgeGap = -1.f;
             const bool gapAhead = findGapAhead(player, landingPlatform, platformEdgeGap) &&
                 landingPlatform != m_fields->lastGapPlatform;
+            const bool elevatedHazardAhead = hasElevatedHazardAhead(player);
             m_fields->lastEdgeGap = platformEdgeGap;
             const float trigger = jumpTriggerDistance(hazard);
             const bool playerGrounded = player->m_isOnGround || player->m_touchingGround;
-            const bool obstacleJump = playerGrounded && hazard &&
+            const bool obstacleJump = playerGrounded && !elevatedHazardAhead && hazard &&
                 gap > -6.f &&
                 gap <= trigger && hazard != m_fields->lastJumpHazard;
-            const bool shouldJump = obstacleJump || gapAhead;
+            const bool shouldJump = !elevatedHazardAhead && (obstacleJump || gapAhead);
             if (shouldJump && !m_fields->jumpHeld) {
                 handleButton(true, 1, true);
                 m_fields->jumpHeld = true;
@@ -539,5 +612,5 @@ class $modify(AIPlayerPlayLayer, PlayLayer) {
 };
 
 $on_mod(Loaded) {
-    log::info("AI Player v1.5.8 loaded. Play With Me uses native m_player2; gap detection accepts lower platforms.");
+    log::info("AI Player v1.5.9 loaded. Globed-style dual death isolation and support-aware hazard decisions enabled.");
 }
