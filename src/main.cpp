@@ -6,7 +6,7 @@
 
 using namespace geode::prelude;
 
-// AI Player v1.5.1
+// AI Player v1.5.2
 // Independent companion simulation with isolated damage handling and landing lookahead.
 class $modify(AIPlayerPlayLayer, PlayLayer) {
     struct Fields {
@@ -406,13 +406,30 @@ class $modify(AIPlayerPlayLayer, PlayLayer) {
                 gapOpened = true;
                 continue;
             }
-            if (!gapOpened) continue;
 
             const auto r = candidate->getObjectRect();
             const float verticalDelta = r.getMaxY() - footY;
+
+            // A lower floor is not the end of the gap: if it is too far
+            // below the takeoff surface, the cube can hit its vertical face
+            // before it has descended enough to land on top.
+            if (verticalDelta < -24.f) {
+                gapOpened = true;
+                continue;
+            }
+            if (!gapOpened) continue;
+
             const float gapWidth = r.getMinX() - supportRight;
-            if (verticalDelta < -24.f || verticalDelta > 120.f ||
-                gapWidth < 2.f || gapWidth > 300.f) continue;
+            if (verticalDelta > 120.f || gapWidth < 2.f || gapWidth > 300.f)
+                continue;
+
+            const float landingDistance = r.getMinX() - pr.getMaxX();
+            const float verticalDrop = std::max(0.f, -verticalDelta);
+            const float minimumApproach = pr.size.width + 12.f +
+                std::sqrt(verticalDrop) * 3.f;
+            if (verticalDrop > 24.f && landingDistance < minimumApproach)
+                continue;
+
             nextPlatform = candidate;
             break;
         }
@@ -495,7 +512,10 @@ class $modify(AIPlayerPlayLayer, PlayLayer) {
             return std::clamp(38.f + width * 0.24f + height * 0.12f,
                 44.f, 76.f);
         }
-        return std::clamp(22.f + width * 0.34f, 26.f, 44.f);
+        // Hazards need a much earlier response window than platforms.
+        // The old 26-44 unit window allowed the cube to reach a spike before
+        // the buffered jump had produced meaningful vertical clearance.
+        return std::clamp(66.f + width * 0.24f, 72.f, 96.f);
     }
 
     bool isCube(PlayerObject* player) {
@@ -517,7 +537,10 @@ class $modify(AIPlayerPlayLayer, PlayLayer) {
         m_fields->companionEdgeGap = platformEdgeGap;
 
         const float trigger = jumpTriggerDistance(obstacle);
-        const bool companionGrounded = companion->m_isOnGround || companion->m_touchingGround;
+        // PlayerObject::pushButton starts the cube jump immediately only
+        // when m_isOnGround is true. m_touchingGround alone can merely buffer
+        // the press, which is too late when a spike is already close.
+        const bool companionGrounded = companion->m_isOnGround;
         const bool obstacleJump = companionGrounded && obstacle &&
             gap > -6.f && gap <= trigger &&
             obstacle != m_fields->companionLastHazard;
@@ -618,5 +641,5 @@ class $modify(AIPlayerPlayLayer, PlayLayer) {
 };
 
 $on_mod(Loaded) {
-    log::info("AI Player v1.5.0 loaded. Restored broad gap scan, uses native collision hitboxes, and reapplies companion tint.");
+    log::info("AI Player v1.5.2 loaded. Lower floors no longer mask gaps; companion jump timing improved.");
 }
