@@ -62,6 +62,10 @@ class $modify(AIPlayerPlayLayer, PlayLayer) {
         m_fields->playForMeButton = forMe;
         m_fields->playWithMeButton = withMe;
         m_fields->status = status;
+
+        // Avoid the PlayLayer::postUpdate virtual hook: run the AI through
+        // Cocos scheduling so no virtual address lookup is needed at load.
+        this->schedule(schedule_selector(AIPlayerPlayLayer::aiUpdate), 0.f);
         return true;
     }
 
@@ -453,8 +457,7 @@ class $modify(AIPlayerPlayLayer, PlayLayer) {
         PlayLayer::destroyPlayer(player, object);
     }
 
-    void postUpdate(float dt) {
-        PlayLayer::postUpdate(dt);
+    void aiUpdate(float dt) {
         auto player = m_player1;
         if (!player || player->m_isDead) {
             releaseJump();
@@ -533,5 +536,5 @@ class $modify(AIPlayerPlayLayer, PlayLayer) {
 };
 
 $on_mod(Loaded) {
-    log::info("AI Player v1.0.1 loaded. Substep companion physics and sampled platform-gap detection enabled.");
+    log::info("AI Player v1.0.2 loaded. AI loop scheduled without PlayLayer::postUpdate virtual hook.");
 }
