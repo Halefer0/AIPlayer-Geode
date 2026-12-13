@@ -5,9 +5,9 @@
     },
     "id": "halefer0.ai-player",
     "name": "AI Player",
-    "version": "v1.0.4",
+    "version": "v1.1.0",
     "developer": "Halefer0",
-    "description": "Android startup fix: avoids PlayLayer zero-argument virtual lifecycle hooks.",
+    "description": "Reworked gap sensing, measured horizontal motion and independent companion physics.",
     "settings": {
         "agents-title": {
             "type": "title",
