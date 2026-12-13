@@ -5,7 +5,7 @@
   },
   "id": "halefer0.ai-player",
   "name": "AI Player",
-  "version": "v0.1.0",
+  "version": "v0.2.0",
   "developer": "Halefer0",
-  "description": "An independent learning AI player for Geometry Dash."
+  "description": "Real-time Geometry Dash player telemetry foundation for an independent learning AI."
 }
