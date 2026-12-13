@@ -194,9 +194,9 @@ class $modify(AIPlayerPlayLayer, PlayLayer) {
             p->updateInternalActions(subDt);
             p->update(subDt);
             checkCollisions(p, subDt, false);
-            p->m_unkUnused3 = p->getRotation();
+            p->m_lastRotation = p->getRotation();
             p->updateRotation(subDt);
-            p->m_shipRotation = p->getPosition();
+            p->m_lastPlayerPos = p->getPosition();
         }
 
         // Keep a separate vertical trajectory while following the primary
@@ -311,8 +311,8 @@ class $modify(AIPlayerPlayLayer, PlayLayer) {
         }
 
         edgeGap = supportRight - pr.getMaxX();
-        const float speed = std::max(1.f, std::abs(
-            player->m_playerSpeed * player->m_speedMultiplier));
+        const float speed = std::max(1.f, static_cast<float>(std::abs(
+            player->m_playerSpeed * player->m_speedMultiplier)));
         const float takeoffWindow = std::clamp(
             speed * 4.5f + pr.size.width * 0.15f, 36.f, 82.f);
         if (edgeGap < -4.f || edgeGap > takeoffWindow) return false;
