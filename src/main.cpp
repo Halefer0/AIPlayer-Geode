@@ -6,7 +6,7 @@
 
 using namespace geode::prelude;
 
-// AI Player v1.0.0
+// AI Player v1.0.1
 // Independent companion PlayerObject with its own physics and collision pass.
 class $modify(AIPlayerPlayLayer, PlayLayer) {
     struct Fields {
@@ -121,6 +121,12 @@ class $modify(AIPlayerPlayLayer, PlayLayer) {
         }
         container->addChild(companion);
         companion->copyAttributes(m_player1);
+        companion->m_isLocked = false;
+        companion->m_inputsLocked = false;
+        companion->m_controlsDisabled = false;
+        companion->m_isOnGround = m_player1->m_isOnGround;
+        companion->m_touchingGround = m_player1->m_touchingGround;
+        companion->m_lastPosition = companion->getPosition();
         auto p1pos = m_player1->getPosition();
         companion->setPosition({p1pos.x - 64.f, p1pos.y});
         companion->setRotation(m_player1->getRotation());
@@ -156,25 +162,46 @@ class $modify(AIPlayerPlayLayer, PlayLayer) {
 
     void stepCompanion(float dt) {
         auto p = getCompanion();
-        if (!p || p->m_isDead || !m_fields->companionActive) return;
-        p->m_totalTime += dt / 60.0;
-        p->resetTouchedRings(false);
-        p->m_collisionLogTop->removeAllObjects();
-        p->m_collisionLogBottom->removeAllObjects();
-        p->m_collisionLogLeft->removeAllObjects();
-        p->m_collisionLogRight->removeAllObjects();
-        p->m_prevCollisionBottom = p->m_lastCollisionBottom;
-        p->m_prevCollisionTop = p->m_lastCollisionTop;
-        p->m_lastCollisionBottom = -1;
-        p->m_lastCollisionTop = -1;
-        p->m_lastCollisionLeft = -1;
-        p->m_lastCollisionRight = -1;
-        p->updateInternalActions(dt);
-        p->update(dt);
-        checkCollisions(p, dt, false);
-        p->m_unkUnused3 = p->getRotation();
-        p->updateRotation(dt);
-        p->m_shipRotation = p->getPosition();
+        if (!p || p->m_isDead || !m_fields->companionActive || !m_player1) return;
+
+        p->m_isLocked = false;
+        p->m_inputsLocked = false;
+        p->m_controlsDisabled = false;
+        p->m_playerSpeed = m_player1->m_playerSpeed;
+        p->m_speedMultiplier = m_player1->m_speedMultiplier;
+        p->m_isGoingLeft = m_player1->m_isGoingLeft;
+
+        // Match GD 2.2.091's subdivided physics cadence.
+        const float warp = std::max(0.01f, std::min(1.f, m_gameState.m_timeWarp));
+        const int baseSteps = std::clamp(
+            static_cast<int>(std::lround(dt * 60.f / warp * 4.f)), 1, 16);
+        const int steps = std::clamp(baseSteps * 2, 2, 32);
+        const float subDt = dt / static_cast<float>(steps);
+
+        for (int i = 0; i < steps; ++i) {
+            p->m_totalTime += subDt;
+            p->resetTouchedRings(false);
+            p->m_collisionLogTop->removeAllObjects();
+            p->m_collisionLogBottom->removeAllObjects();
+            p->m_collisionLogLeft->removeAllObjects();
+            p->m_collisionLogRight->removeAllObjects();
+            p->m_prevCollisionBottom = p->m_lastCollisionBottom;
+            p->m_prevCollisionTop = p->m_lastCollisionTop;
+            p->m_lastCollisionBottom = -1;
+            p->m_lastCollisionTop = -1;
+            p->m_lastCollisionLeft = -1;
+            p->m_lastCollisionRight = -1;
+            p->updateInternalActions(subDt);
+            p->update(subDt);
+            checkCollisions(p, subDt, false);
+            p->m_unkUnused3 = p->getRotation();
+            p->updateRotation(subDt);
+            p->m_shipRotation = p->getPosition();
+        }
+
+        // Keep a separate vertical trajectory while following the primary
+        // player's horizontal progress in the scrolling level.
+        p->setPositionX(m_player1->getPositionX() - 64.f);
     }
 
     void updateModeUI() {
@@ -241,93 +268,81 @@ class $modify(AIPlayerPlayLayer, PlayLayer) {
         float& edgeGap) {
         landingPlatform = nullptr;
         edgeGap = -1.f;
-        if (!player || !m_objects || !player->m_isOnGround) return false;
+        if (!player || !m_objects ||
+            (!player->m_isOnGround && !player->m_touchingGround)) return false;
 
         const auto pr = player->getObjectRect();
-        GameObject* support = nullptr;
-        float supportRight = -100000.f;
+        const float footY = pr.getMinY();
 
-        for (auto* object : CCArrayExt<GameObject*>(m_objects)) {
-            if (!object || object->m_isDisabled || !object->isVisible() ||
-                static_cast<int>(object->m_objectType) != 0) continue;
-            const auto r = object->getObjectRect();
-            const float floorDelta = std::abs(r.getMaxY() - pr.getMinY());
-            const bool underFeet = r.getMaxX() > pr.getMinX() + 4.f &&
-                r.getMinX() < pr.getMaxX() - 4.f;
-            if (floorDelta <= 18.f && underFeet && r.getMaxX() > supportRight) {
-                support = object;
-                supportRight = r.getMaxX();
+        auto supportAt = [&](float x, GameObject*& found) -> bool {
+            found = nullptr;
+            float bestDelta = 100000.f;
+            for (auto* object : CCArrayExt<GameObject*>(m_objects)) {
+                if (!object || object->m_isDisabled || !object->isVisible() ||
+                    static_cast<int>(object->m_objectType) != 0) continue;
+                const auto r = object->getObjectRect();
+                if (x < r.getMinX() - 1.f || x > r.getMaxX() + 1.f) continue;
+                const float delta = std::abs(r.getMaxY() - footY);
+                if (delta <= 18.f && delta < bestDelta) {
+                    bestDelta = delta;
+                    found = object;
+                }
             }
-        }
-        if (!support) return false;
+            return found != nullptr;
+        };
 
-        // Merge neighboring blocks into one continuous platform.
+        GameObject* currentSupport = nullptr;
+        if (!supportAt(pr.getMaxX() - 3.f, currentSupport)) return false;
+        float supportRight = currentSupport->getObjectRect().getMaxX();
+
         bool extended = true;
         while (extended) {
             extended = false;
             for (auto* object : CCArrayExt<GameObject*>(m_objects)) {
                 if (!object || object->m_isDisabled || !object->isVisible() ||
-                    static_cast<int>(object->m_objectType) != 0 || object == support)
-                    continue;
+                    static_cast<int>(object->m_objectType) != 0) continue;
                 const auto r = object->getObjectRect();
-                if (std::abs(r.getMaxY() - pr.getMinY()) > 18.f) continue;
-                if (r.getMinX() <= supportRight + 4.f &&
-                    r.getMaxX() > supportRight) {
+                if (std::abs(r.getMaxY() - footY) > 18.f) continue;
+                if (r.getMinX() <= supportRight + 3.f && r.getMaxX() > supportRight) {
                     supportRight = r.getMaxX();
-                    support = object;
                     extended = true;
                 }
             }
         }
 
         edgeGap = supportRight - pr.getMaxX();
-        // Do not jump merely because a gap is visible far ahead. Jumping at
-        // 90px before the edge can consume most of the airtime before takeoff
-        // reaches the gap, making the Cube land in its middle.
-        const float speed = std::max(1.f, std::abs(player->m_playerSpeed));
-        const float takeoffWindow = std::clamp(speed * 4.5f + pr.size.width * 0.15f,
-            34.f, 76.f);
-        if (edgeGap < -3.f || edgeGap > takeoffWindow) return false;
+        const float speed = std::max(1.f, std::abs(
+            player->m_playerSpeed * player->m_speedMultiplier));
+        const float takeoffWindow = std::clamp(
+            speed * 4.5f + pr.size.width * 0.15f, 36.f, 82.f);
+        if (edgeGap < -4.f || edgeGap > takeoffWindow) return false;
 
-        float bestStart = 100000.f;
-        for (auto* object : CCArrayExt<GameObject*>(m_objects)) {
-            if (!object || object->m_isDisabled || !object->isVisible() ||
-                static_cast<int>(object->m_objectType) != 0 || object == support)
+        bool gapOpened = false;
+        GameObject* nextPlatform = nullptr;
+        for (float x = supportRight + 4.f; x <= supportRight + 264.f; x += 4.f) {
+            GameObject* support = nullptr;
+            if (!supportAt(x, support)) {
+                gapOpened = true;
                 continue;
-            const auto r = object->getObjectRect();
-            const float verticalDelta = r.getMaxY() - pr.getMinY();
+            }
+            if (!gapOpened) continue;
+
+            const auto r = support->getObjectRect();
+            const float verticalDelta = r.getMaxY() - footY;
             const float gapWidth = r.getMinX() - supportRight;
-            if (verticalDelta < -18.f || verticalDelta > 72.f ||
-                gapWidth < 2.f || gapWidth > 260.f)
-                continue;
-
-            // Estimate how far a normal Cube jump travels before it descends
-            // to the landing platform's height. Reject gaps outside that range.
-            float vy = 10.5f;
-            float flightFrames = 0.f;
-            for (int frame = 1; frame <= 42; ++frame) {
-                vy -= 0.958f;
-                const float dy = 10.5f * frame -
-                    0.958f * static_cast<float>(frame * (frame + 1)) * 0.5f;
-                if (vy < 0.f && dy <= verticalDelta) {
-                    flightFrames = static_cast<float>(frame);
-                    break;
-                }
-            }
-            if (flightFrames <= 0.f) continue;
-            const float jumpReach = std::abs(player->m_playerSpeed) * flightFrames +
-                pr.size.width - 8.f;
-            const float distanceToLanding = r.getMinX() - pr.getMaxX();
-            if (distanceToLanding > jumpReach) continue;
-
-            if (r.getMinX() < bestStart) {
-                bestStart = r.getMinX();
-                landingPlatform = object;
-            }
+            if (verticalDelta < -18.f || verticalDelta > 76.f ||
+                gapWidth < 2.f || gapWidth > 264.f) continue;
+            nextPlatform = support;
+            break;
         }
-        return landingPlatform != nullptr;
-    }
 
+        if (!nextPlatform) return false;
+        const float landingDistance =
+            nextPlatform->getObjectRect().getMinX() - pr.getMaxX();
+        const float maxReach = speed * 30.f + pr.size.width + 24.f;
+        if (landingDistance > maxReach) return false;
+        return true;
+    }
 
     // Frame-by-frame Cube prediction using the live player's measured velocity.
     int simulateCubeDeathFrame(PlayerObject* player, bool jumpNow) {
@@ -518,5 +533,5 @@ class $modify(AIPlayerPlayLayer, PlayLayer) {
 };
 
 $on_mod(Loaded) {
-    log::info("AI Player v1.0.0 loaded. Independent companion physics and adaptive platform-gap timing enabled.");
+    log::info("AI Player v1.0.1 loaded. Substep companion physics and sampled platform-gap detection enabled.");
 }
