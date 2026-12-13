@@ -7,7 +7,7 @@
 using namespace geode::prelude;
 
 // AI Player v1.5.10
-// Native dual-player companion with Globed-style death isolation and safer hazard decisions.
+// Native dual-player companion; platform shielding and takeoff-platform re-arming fixes.
 class $modify(AIPlayerPlayLayer, PlayLayer) {
     static void onModify(auto& self) {
         // Match Globed's late destroyPlayer hook so the companion death can be
