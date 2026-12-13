@@ -5,9 +5,9 @@
   },
   "id": "halefer0.ai-player",
   "name": "AI Player",
-  "version": "v0.6.0",
+  "version": "v0.7.0",
   "developer": "Halefer0",
-  "description": "Play For Me and native dual-player Play With Me, with vertical hitbox-aware obstacle detection.",
+  "description": "Play For Me with platform-gap jumping and Play With Me with independent companion death handling.",
   "settings": {
     "agents-title": {
       "type": "title",
