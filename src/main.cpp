@@ -6,8 +6,8 @@
 
 using namespace geode::prelude;
 
-// AI Player v1.5.4
-// Independent companion simulation with isolated damage handling and landing lookahead.
+// AI Player v1.5.5
+// Native-timed companion movement and corrected 2.2 horizontal prediction.
 class $modify(AIPlayerPlayLayer, PlayLayer) {
     struct Fields {
         bool playForMe = false;
@@ -179,22 +179,12 @@ class $modify(AIPlayerPlayLayer, PlayLayer) {
         auto p = getCompanion();
         if (!p || p->m_isDead || !m_fields->companionActive || !m_player1) return;
 
-        // GD's forward progress is driven by the live level update. A detached
-        // PlayerObject does not reliably advance along the level by itself.
-        // Follow P1's world-space X with a fixed trailing offset, while keeping
-        // this clone's Y, vertical velocity, jump state and collisions separate.
+        // Keep the clone's own horizontal integration. It starts 64 units
+        // behind P1 and has the same native speed; snapping X every render
+        // frame cancels its own movement and desynchronizes collision physics.
         p->m_isLocked = false;
         p->m_inputsLocked = false;
         p->m_controlsDisabled = false;
-        const float desiredX = m_player1->getPositionX() - 64.f;
-        const float currentY = p->getPositionY();
-        if (std::abs(desiredX - p->getPositionX()) > 0.01f) {
-            p->m_lastPosition = p->getPosition();
-            p->m_positionX = desiredX;
-            p->setPosition({desiredX, currentY});
-            p->setObjectRectDirty(true);
-            p->setOrientedRectDirty(true);
-        }
         p->m_playerSpeed = m_player1->m_playerSpeed;
         p->m_speedMultiplier = m_player1->m_speedMultiplier;
         p->m_platformerXVelocity = m_player1->m_platformerXVelocity;
@@ -471,7 +461,7 @@ class $modify(AIPlayerPlayLayer, PlayLayer) {
         const float configuredSpeed = std::abs(
             player->m_playerSpeed * player->m_speedMultiplier);
         const float speed = std::max(1.f,
-            std::max(measuredSpeed, configuredSpeed * 0.20f));
+            std::max(measuredSpeed, configuredSpeed));
         // Measure from the cube's front edge and keep the takeoff window short.
         // The previous center-based 70-140 unit window caused very early jumps.
         const float takeoffWindow = std::clamp(
@@ -486,7 +476,7 @@ class $modify(AIPlayerPlayLayer, PlayLayer) {
         const float trajectoryConfiguredSpeed = std::abs(
             player->m_playerSpeed * player->m_speedMultiplier);
         const float predictionSpeed = std::max(1.f,
-            std::max(trajectoryMeasuredSpeed, trajectoryConfiguredSpeed * 0.20f));
+            std::max(trajectoryMeasuredSpeed, trajectoryConfiguredSpeed));
 
         for (float x = supportRight + 2.f; x <= supportRight + 300.f; x += 2.f) {
             GameObject* candidate = nullptr;
@@ -559,7 +549,7 @@ class $modify(AIPlayerPlayLayer, PlayLayer) {
                 const float currentSpeed = std::abs(
                     static_cast<float>(player->getCurrentXVelocity()));
                 const float baseSpeed = std::abs(static_cast<float>(
-                    player->m_playerSpeed * player->m_speedMultiplier)) * 0.20f;
+                    player->m_playerSpeed * player->m_speedMultiplier));
                 const float speedForLanding = std::max(1.f,
                     std::max(currentSpeed, baseSpeed));
                 // Reject a floor whose near wall is reached before the player can descend.
@@ -725,5 +715,5 @@ class $modify(AIPlayerPlayLayer, PlayLayer) {
 };
 
 $on_mod(Loaded) {
-    log::info("AI Player v1.5.4 loaded. Uses Pathfinder-style 240 Hz jump and collision prediction.");
+    log::info("AI Player v1.5.5 loaded. Uses native companion movement and corrected jump prediction.");
 }
