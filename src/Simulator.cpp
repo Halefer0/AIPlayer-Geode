@@ -296,9 +296,10 @@ namespace pib {
         }
         if (result.outcome == SimOutcome::Survived && request.stopOnLanding &&
             leftGround && groundTicks < 3) {
-            // No stable landing was proven before the horizon (typically a
-            // fall into a gap). Treat this as uncertain, never as safe.
-            result.outcome = SimOutcome::Unknown;
+            // The player genuinely left the ground but never established a
+            // stable landing before the horizon. Keep this distinct from
+            // m_unknown, which is reserved for unsupported objects/triggers.
+            result.outcome = SimOutcome::Fell;
         }
 
         m_finalX = simPlayer->getPositionX();
