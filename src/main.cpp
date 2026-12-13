@@ -6,7 +6,7 @@
 
 using namespace geode::prelude;
 
-// AI Player v0.8.0
+// AI Player v0.9.0
 // Uses predictive platform-edge detection and isolates companion death handling.
 class $modify(AIPlayerPlayLayer, PlayLayer) {
     struct Fields {
@@ -269,6 +269,46 @@ class $modify(AIPlayerPlayLayer, PlayLayer) {
         return landingPlatform != nullptr;
     }
 
+
+    // Frame-by-frame Cube prediction using the live player's measured velocity.
+    int simulateCubeDeathFrame(PlayerObject* player, bool jumpNow) {
+        if (!player || !m_objects) return -1;
+        auto start = player->getObjectRect();
+        float x = start.getMinX(), y = start.getMinY();
+        float vx = std::max(0.1f, std::abs(player->m_playerSpeed));
+        float vy = player->m_yVelocity;
+        bool grounded = player->m_isOnGround;
+        const float w = start.size.width, h = start.size.height;
+        constexpr float gravity = 0.958f, jumpVelocity = 10.5f;
+        constexpr int horizon = 42;
+        for (int frame = 0; frame < horizon; ++frame) {
+            if (frame == 0 && jumpNow && grounded) {
+                vy = jumpVelocity;
+                grounded = false;
+            }
+            if (!grounded) {
+                vy = std::max(-16.f, vy - gravity);
+                y += vy;
+            }
+            x += vx;
+            CCRect predicted(x, y, w, h);
+            for (auto* object : CCArrayExt<GameObject*>(m_objects)) {
+                if (!object || object->m_isDisabled || !object->isVisible()) continue;
+                if (static_cast<int>(object->m_objectType) != 2) continue;
+                if (predicted.intersectsRect(object->getObjectRect())) return frame;
+            }
+        }
+        return -1;
+    }
+
+    bool shouldPredictiveCubeJump(PlayerObject* player) {
+        if (!player || !player->m_isOnGround) return false;
+        const int coastDeath = simulateCubeDeathFrame(player, false);
+        if (coastDeath < 0) return false;
+        const int jumpDeath = simulateCubeDeathFrame(player, true);
+        return jumpDeath < 0 || jumpDeath > coastDeath;
+    }
+
     float jumpTriggerDistance(GameObject* obstacle) {
         if (!obstacle) return 0.f;
         const auto rect = obstacle->getObjectRect();
@@ -321,37 +361,24 @@ class $modify(AIPlayerPlayLayer, PlayLayer) {
         }
     }
 
-    // In native dual mode GD normally kills both players when either one dies.
-    // Keep the human player alive if only the AI companion hits an obstacle.
-    void destroyPlayer(PlayerObject* player, GameObject* object) {
-        if (m_fields->playWithMe && m_player2) {
-            // GD's original destroyPlayer always destroys BOTH players while
-            // dual mode is active. Identify the actual victim before calling it.
-            bool companionWasHit = player == m_player2;
-            if (player && player->m_uniqueID == m_player2->m_uniqueID)
-                companionWasHit = true;
-
-            // Some collision paths pass nullptr and rely on m_player1. If the
-            // companion is already dead while the primary is still alive,
-            // treat this as the companion's death rather than a shared death.
-            if (!player && m_player2->m_isDead && m_player1 && !m_player1->m_isDead)
-                companionWasHit = true;
-
-            if (companionWasHit && m_player1 && !m_player1->m_isDead) {
-                // Do not call PlayLayer::destroyPlayer here: its native dual
-                // branch unconditionally calls playerDestroyed on both players.
-                if (!m_player2->m_isDead)
-                    m_player2->playerDestroyed(true);
-                m_player2->releaseButton(static_cast<PlayerButton>(1));
-                m_player2->setVisible(false);
-                m_fields->companionJumpHeld = false;
-                m_fields->companionActive = false;
-                m_fields->companionFailed = true;
-                log::info("[AIPlayer][COMPANION] Isolated companion death; primary remains alive.");
-                return;
-            }
+    // Correct GD 2.2091 signature: destroyPlayer() has no arguments.
+    // Detect a collision exclusive to the AI's second player before the
+    // original routine unconditionally destroys player 1 and then player 2.
+    void destroyPlayer() {
+        if (m_fields->playWithMe && m_gameState.m_isDualMode &&
+            m_player1 && m_player2 && !m_player1->m_isDead &&
+            m_player2->m_maybeIsColliding && !m_player1->m_maybeIsColliding) {
+            m_player2->playerDestroyed(true);
+            m_player2->setVisible(false);
+            m_player2->releaseButton(static_cast<PlayerButton>(1));
+            m_player2->m_maybeIsColliding = false;
+            m_fields->companionJumpHeld = false;
+            m_fields->companionActive = false;
+            m_fields->companionFailed = true;
+            log::info("[AIPlayer][COMPANION] Isolated player-2 collision.");
+            return;
         }
-        PlayLayer::destroyPlayer(player, object);
+        PlayLayer::destroyPlayer();
     }
 
     void postUpdate(float dt) {
@@ -386,9 +413,10 @@ class $modify(AIPlayerPlayLayer, PlayLayer) {
             const bool gapAhead = findGapAhead(player, landingPlatform, platformEdgeGap) &&
                 landingPlatform != m_fields->lastGapPlatform;
             const float trigger = jumpTriggerDistance(hazard);
-            const bool obstacleJump = player->m_isOnGround && hazard &&
-                gap > -6.f && gap <= trigger &&
-                hazard != m_fields->lastJumpHazard;
+            const bool predictedHazardJump = shouldPredictiveCubeJump(player);
+            const bool obstacleJump = predictedHazardJump ||
+                (player->m_isOnGround && hazard && gap > -6.f &&
+                 gap <= trigger && hazard != m_fields->lastJumpHazard);
             const bool shouldJump = obstacleJump || gapAhead;
             if (shouldJump && !m_fields->jumpHeld) {
                 handleButton(true, 1, true);
@@ -432,5 +460,5 @@ class $modify(AIPlayerPlayLayer, PlayLayer) {
 };
 
 $on_mod(Loaded) {
-    log::info("AI Player v0.8.0 loaded. Predictive gap detection and companion death isolation enabled.");
+    log::info("AI Player v0.9.0 loaded. Live-velocity hazard prediction and corrected death hook enabled.");
 }
