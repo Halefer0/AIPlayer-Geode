@@ -22,6 +22,7 @@ class $modify(AIPlayerPlayLayer, PlayLayer) {
         Ref<CCMenuItemLabel> playWithMeButton;
         Ref<CCLabelBMFont> status;
         bool companionForcedDual = false;
+        bool companionActive = false;
         bool companionJumpHeld = false;
     };
 
@@ -101,6 +102,7 @@ class $modify(AIPlayerPlayLayer, PlayLayer) {
     }
 
     void createCompanion() {
+        if (m_fields->companionActive) return;
         auto companion = getCompanion();
         if (!companion) {
             log::error("[AIPlayer] Native player 2 is unavailable; companion mode cannot start");
@@ -115,6 +117,7 @@ class $modify(AIPlayerPlayLayer, PlayLayer) {
         }
         companion->setOpacity(230);
         companion->setColor({100, 220, 255});
+        m_fields->companionActive = true;
         m_fields->companionJumpHeld = false;
         m_fields->companionLastHazard = nullptr;
         log::info("[AIPlayer] Native dual player enabled for AI companion");
@@ -130,6 +133,7 @@ class $modify(AIPlayerPlayLayer, PlayLayer) {
             toggleDualMode(nullptr, false, m_player1, true);
         }
         m_fields->companionForcedDual = false;
+        m_fields->companionActive = false;
         m_fields->companionLastHazard = nullptr;
     }
 
@@ -215,7 +219,7 @@ class $modify(AIPlayerPlayLayer, PlayLayer) {
 
     void updateCompanion() {
         auto companion = getCompanion();
-        if (!companion || companion->m_isDead) return;
+        if (!companion || companion->m_isDead || !isCube(companion)) return;
 
         float gap = -1.f;
         auto obstacle = findNearestObstacle(companion, gap);
@@ -256,8 +260,7 @@ class $modify(AIPlayerPlayLayer, PlayLayer) {
         m_fields->nearestGap = gap;
 
         if (m_fields->playWithMe) {
-            if (!m_gameState.m_isDualMode || !m_fields->companionForcedDual)
-                createCompanion();
+            if (!m_fields->companionActive) createCompanion();
             updateCompanion();
         } else if (m_fields->companionForcedDual) {
             removeCompanion();
