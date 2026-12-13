@@ -5,9 +5,9 @@
     },
     "id": "halefer0.ai-player",
     "name": "AI Player",
-    "version": "v1.5.2",
+    "version": "v1.5.3",
     "developer": "Halefer0",
-    "description": "Lower floors no longer mask gaps; earlier companion hazard jumps and stricter grounded jump timing.",
+    "description": "Uses actual ground contact for gap detection and tighter jump timing.",
     "settings": {
         "agents-title": {
             "type": "title",
