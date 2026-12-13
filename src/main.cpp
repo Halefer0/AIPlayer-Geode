@@ -6,7 +6,7 @@
 
 using namespace geode::prelude;
 
-// AI Player v1.5.6
+// AI Player v1.5.7
 // Native-timed companion movement and corrected 2.2 horizontal prediction.
 class $modify(AIPlayerPlayLayer, PlayLayer) {
     struct Fields {
@@ -218,20 +218,33 @@ class $modify(AIPlayerPlayLayer, PlayLayer) {
 
         for (int i = 0; i < steps; ++i) {
             if (!p || p->m_isDead) return;
+            // Mirror the 2.2091 PlayerObject tick order used by GD's own
+            // collision/prediction pipeline. Collision history is stateful:
+            // clearing only the logs is insufficient and causes stale contacts.
+            p->m_totalTime += subDt / 60.0;
+            p->resetTouchedRings(false);
             if (p->m_collisionLogTop) p->m_collisionLogTop->removeAllObjects();
             if (p->m_collisionLogBottom) p->m_collisionLogBottom->removeAllObjects();
             if (p->m_collisionLogLeft) p->m_collisionLogLeft->removeAllObjects();
             if (p->m_collisionLogRight) p->m_collisionLogRight->removeAllObjects();
+            p->m_prevCollisionBottom = p->m_lastCollisionBottom;
+            p->m_prevCollisionTop = p->m_lastCollisionTop;
+            p->m_lastCollisionBottom = -1;
+            p->m_lastCollisionTop = -1;
+            p->m_lastCollisionLeft = -1;
+            p->m_lastCollisionRight = -1;
 
-            // PlayerObject::update advances its internal actions itself.
-            // Calling updateInternalActions separately double-steps them.
+            // This is the actual 2.2091 per-player tick sequence:
+            // internal actions -> movement -> world collision -> rotation history.
+            p->updateInternalActions(subDt);
             p->update(subDt);
-            p->updateRotation(subDt);
 
-            // ignoreDamage=true is essential for a simulated player: it reports hazard
-            // contact without calling PlayLayer::destroyPlayer (which kills P1).
-            // We handle the clone's death locally below.
+            // ignoreDamage=true reports clone hazard contact without destroying P1.
             const bool collisionDamage = checkCollisions(p, subDt, true) != 0;
+
+            p->m_unkUnused3 = p->getRotation();
+            p->updateRotation(subDt);
+            p->m_shipRotation = p->getPosition();
 
             // Use Geometry Dash's own collision geometry only. A manual AABB
             // test here incorrectly kills the clone on spike bounding rectangles
@@ -704,5 +717,5 @@ class $modify(AIPlayerPlayLayer, PlayLayer) {
 };
 
 $on_mod(Loaded) {
-    log::info("AI Player v1.5.6 loaded. Uses P1-follow companion tracking and horizontal-gap trajectory validation.");
+    log::info("AI Player v1.5.7 loaded. Uses 2.2091 per-player tick order for companion physics.");
 }
