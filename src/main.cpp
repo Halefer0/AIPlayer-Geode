@@ -701,7 +701,25 @@ class $modify(AIPlayerPhysicsLayer, GJBaseGameLayer) {
             return GJBaseGameLayer::collisionCheckObjects(player, objects, count, dt);
 
         std::vector<GameObject*> filtered;
-        sim.filterObjects(player, *objects, count, filtered);
+        if (companion) {
+            const auto limit = std::min<size_t>(
+                static_cast<size_t>(std::max(count, 0)), objects->size());
+            filtered.reserve(limit);
+            for (size_t i = 0; i < limit; ++i) {
+                auto* object = (*objects)[i];
+                if (!object) continue;
+                const auto type = object->m_objectType;
+                if (type == GameObjectType::Solid ||
+                    type == GameObjectType::Hazard ||
+                    type == GameObjectType::AnimatedHazard ||
+                    type == GameObjectType::Slope ||
+                    type == GameObjectType::Breakable) {
+                    filtered.push_back(object);
+                }
+            }
+        } else {
+            sim.filterObjects(player, *objects, count, filtered);
+        }
         GJBaseGameLayer::collisionCheckObjects(player, &filtered,
             static_cast<int>(filtered.size()), dt);
     }
