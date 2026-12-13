@@ -291,9 +291,13 @@ namespace pib {
                 // m_isOnGround alone is not proof of landing: a side collision
                 // against a nearby platform can leave a misleading grounded
                 // state. Require a real bottom collision on each landing tick.
+                // GD resets m_lastCollisionBottom to -1 before every
+                // collision pass and writes the contacted object's UID only
+                // when the player's bottom actually touches a surface.
                 const bool hasBottomContact =
-                    simPlayer->m_collisionLogBottom &&
-                    simPlayer->m_collisionLogBottom->count() > 0;
+                    simPlayer->m_lastCollisionBottom != -1 ||
+                    (simPlayer->m_collisionLogBottom &&
+                     simPlayer->m_collisionLogBottom->count() > 0);
                 const bool confirmedLanding =
                     simPlayer->m_isOnGround && hasBottomContact;
 
