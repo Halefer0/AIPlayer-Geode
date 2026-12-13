@@ -5,9 +5,9 @@
   },
   "id": "halefer0.ai-player",
   "name": "AI Player",
-  "version": "v1.0.1",
+  "version": "v1.0.2",
   "developer": "Halefer0",
-  "description": "Independent companion with substep physics and sampled platform-gap detection.",
+  "description": "Android startup-safe AI loop using scheduled updates.",
   "settings": {
     "agents-title": {
       "type": "title",
