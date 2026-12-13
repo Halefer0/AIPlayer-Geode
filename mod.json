@@ -5,9 +5,9 @@
     },
     "id": "halefer0.ai-player",
     "name": "AI Player",
-    "version": "v1.5.6",
+    "version": "v1.5.7",
     "developer": "Halefer0",
-    "description": "Restored companion world tracking and validates gap jumps by horizontal distance with trajectory simulation.",
+    "description": "Uses the Geometry Dash 2.2.091 per-player physics tick order for the Play With Me companion.",
     "settings": {
         "agents-title": {
             "type": "title",
