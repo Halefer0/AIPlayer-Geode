@@ -5,9 +5,9 @@
     },
     "id": "halefer0.ai-player",
     "name": "AI Player",
-    "version": "v1.5.7",
+    "version": "v1.5.8",
     "developer": "Halefer0",
-    "description": "Uses the Geometry Dash 2.2.091 per-player physics tick order for the Play With Me companion.",
+    "description": "Uses Geometry Dash's native second player for Play With Me and improves gap target detection for lower platforms.",
     "settings": {
         "agents-title": {
             "type": "title",
