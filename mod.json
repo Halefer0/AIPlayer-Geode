@@ -5,9 +5,9 @@
     },
     "id": "halefer0.ai-player",
     "name": "AI Player",
-    "version": "v1.2.0",
+    "version": "v1.3.0",
     "developer": "Halefer0",
-    "description": "Predictive gap sensing, longer timed jump inputs and corrected independent companion world-space tracking.",
+    "description": "Wider platform-edge detection and independent companion simulation using the safe player-physics path.",
     "settings": {
         "agents-title": {
             "type": "title",
