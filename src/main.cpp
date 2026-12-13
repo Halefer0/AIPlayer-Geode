@@ -23,7 +23,10 @@ class $modify(AIPlayerPlayLayer, PlayLayer) {
         Ref<CCLabelBMFont> status;
         bool companionForcedDual = false;
         bool companionActive = false;
+        bool companionFailed = false;
         bool companionJumpHeld = false;
+        GameObject* lastGapPlatform = nullptr;
+        GameObject* companionLastGapPlatform = nullptr;
     };
 
     bool init(GJGameLevel* level, bool dontCreateObjects) {
@@ -102,7 +105,7 @@ class $modify(AIPlayerPlayLayer, PlayLayer) {
     }
 
     void createCompanion() {
-        if (m_fields->companionActive) return;
+        if (m_fields->companionActive || m_fields->companionFailed) return;
         auto companion = getCompanion();
         if (!companion) {
             log::error("[AIPlayer] Native player 2 is unavailable; companion mode cannot start");
@@ -134,7 +137,9 @@ class $modify(AIPlayerPlayLayer, PlayLayer) {
         }
         m_fields->companionForcedDual = false;
         m_fields->companionActive = false;
+        m_fields->companionFailed = false;
         m_fields->companionLastHazard = nullptr;
+        m_fields->companionLastGapPlatform = nullptr;
     }
 
     void updateModeUI() {
@@ -195,6 +200,72 @@ class $modify(AIPlayerPlayLayer, PlayLayer) {
         return nearest;
     }
 
+    // Detect the edge of the platform the player is standing on, then
+    // verify that another reachable platform exists beyond the gap.
+    bool findGapAhead(PlayerObject* player, GameObject*& landingPlatform,
+        float& edgeGap) {
+        landingPlatform = nullptr;
+        edgeGap = -1.f;
+        if (!player || !m_objects || !player->m_isOnGround) return false;
+
+        const auto pr = player->getObjectRect();
+        GameObject* support = nullptr;
+        float supportRight = -100000.f;
+
+        for (auto* object : CCArrayExt<GameObject*>(m_objects)) {
+            if (!object || object->m_isDisabled || !object->isVisible() ||
+                static_cast<int>(object->m_objectType) != 0) continue;
+            const auto r = object->getObjectRect();
+            const float floorDelta = std::abs(r.getMaxY() - pr.getMinY());
+            const bool underFeet = r.getMaxX() > pr.getMinX() + 4.f &&
+                r.getMinX() < pr.getMaxX() - 4.f;
+            if (floorDelta <= 18.f && underFeet && r.getMaxX() > supportRight) {
+                support = object;
+                supportRight = r.getMaxX();
+            }
+        }
+        if (!support) return false;
+
+        // Merge neighboring blocks into one continuous platform.
+        bool extended = true;
+        while (extended) {
+            extended = false;
+            for (auto* object : CCArrayExt<GameObject*>(m_objects)) {
+                if (!object || object->m_isDisabled || !object->isVisible() ||
+                    static_cast<int>(object->m_objectType) != 0 || object == support)
+                    continue;
+                const auto r = object->getObjectRect();
+                if (std::abs(r.getMaxY() - pr.getMinY()) > 18.f) continue;
+                if (r.getMinX() <= supportRight + 4.f &&
+                    r.getMaxX() > supportRight) {
+                    supportRight = r.getMaxX();
+                    support = object;
+                    extended = true;
+                }
+            }
+        }
+
+        edgeGap = supportRight - pr.getMaxX();
+        if (edgeGap < -2.f || edgeGap > 34.f) return false;
+
+        float bestStart = 100000.f;
+        for (auto* object : CCArrayExt<GameObject*>(m_objects)) {
+            if (!object || object->m_isDisabled || !object->isVisible() ||
+                static_cast<int>(object->m_objectType) != 0 || object == support)
+                continue;
+            const auto r = object->getObjectRect();
+            const float verticalDelta = std::abs(r.getMaxY() - pr.getMinY());
+            const float gapWidth = r.getMinX() - supportRight;
+            if (verticalDelta > 64.f || gapWidth < 2.f || gapWidth > 118.f)
+                continue;
+            if (r.getMinX() < bestStart) {
+                bestStart = r.getMinX();
+                landingPlatform = object;
+            }
+        }
+        return landingPlatform != nullptr;
+    }
+
     float jumpTriggerDistance(GameObject* obstacle) {
         if (!obstacle) return 0.f;
         const auto rect = obstacle->getObjectRect();
@@ -223,21 +294,42 @@ class $modify(AIPlayerPlayLayer, PlayLayer) {
 
         float gap = -1.f;
         auto obstacle = findNearestObstacle(companion, gap);
+        GameObject* landingPlatform = nullptr;
+        float platformEdgeGap = -1.f;
+        const bool gapAhead = findGapAhead(companion, landingPlatform, platformEdgeGap) &&
+            landingPlatform != m_fields->companionLastGapPlatform;
         const float trigger = jumpTriggerDistance(obstacle);
-        const bool shouldJump = companion->m_isOnGround && obstacle &&
+        const bool obstacleJump = companion->m_isOnGround && obstacle &&
             gap > -6.f && gap <= trigger &&
             obstacle != m_fields->companionLastHazard;
+        const bool shouldJump = obstacleJump || gapAhead;
 
         if (shouldJump && !m_fields->companionJumpHeld) {
             companion->pushButton(static_cast<PlayerButton>(1));
             m_fields->companionJumpHeld = true;
-            m_fields->companionLastHazard = obstacle;
+            if (obstacleJump) m_fields->companionLastHazard = obstacle;
+            if (gapAhead) m_fields->companionLastGapPlatform = landingPlatform;
             ++m_fields->decisions;
-            log::info("[AIPlayer][COMPANION] Choice=JUMP gap={:.1f}", gap);
+            log::info("[AIPlayer][COMPANION] Choice=JUMP obstacleGap={:.1f} platformEdge={:.1f}",
+                gap, platformEdgeGap);
         } else if (m_fields->companionJumpHeld) {
             companion->releaseButton(static_cast<PlayerButton>(1));
             m_fields->companionJumpHeld = false;
         }
+    }
+
+    // In native dual mode GD normally kills both players when either one dies.
+    // Keep the human player alive if only the AI companion hits an obstacle.
+    void destroyPlayer(PlayerObject* player, GameObject* object) {
+        if (m_fields->playWithMe && player && player == m_player2) {
+            player->playerDestroyed(true);
+            m_fields->companionJumpHeld = false;
+            m_fields->companionActive = false;
+            m_fields->companionFailed = true;
+            log::info("[AIPlayer][COMPANION] Companion died; primary player continues.");
+            return;
+        }
+        PlayLayer::destroyPlayer(player, object);
     }
 
     void postUpdate(float dt) {
@@ -260,24 +352,30 @@ class $modify(AIPlayerPlayLayer, PlayLayer) {
         m_fields->nearestGap = gap;
 
         if (m_fields->playWithMe) {
-            if (!m_fields->companionActive) createCompanion();
+            if (!m_fields->companionActive && !m_fields->companionFailed) createCompanion();
             updateCompanion();
         } else if (m_fields->companionForcedDual) {
             removeCompanion();
         }
 
         if (m_fields->playForMe) {
+            GameObject* landingPlatform = nullptr;
+            float platformEdgeGap = -1.f;
+            const bool gapAhead = findGapAhead(player, landingPlatform, platformEdgeGap) &&
+                landingPlatform != m_fields->lastGapPlatform;
             const float trigger = jumpTriggerDistance(hazard);
-            const bool shouldJump = player->m_isOnGround && hazard &&
+            const bool obstacleJump = player->m_isOnGround && hazard &&
                 gap > -6.f && gap <= trigger &&
                 hazard != m_fields->lastJumpHazard;
+            const bool shouldJump = obstacleJump || gapAhead;
             if (shouldJump && !m_fields->jumpHeld) {
                 handleButton(true, 1, true);
                 m_fields->jumpHeld = true;
-                m_fields->lastJumpHazard = hazard;
+                if (obstacleJump) m_fields->lastJumpHazard = hazard;
+                if (gapAhead) m_fields->lastGapPlatform = landingPlatform;
                 ++m_fields->decisions;
-                log::info("[AIPlayer][DECISION] Choice=JUMP gap={:.1f} trigger={:.1f}",
-                    gap, trigger);
+                log::info("[AIPlayer][DECISION] Choice=JUMP obstacleGap={:.1f} platformEdge={:.1f} trigger={:.1f}",
+                    gap, platformEdgeGap, trigger);
             } else if (m_fields->jumpHeld) {
                 releaseJump();
             }
@@ -296,6 +394,8 @@ class $modify(AIPlayerPlayLayer, PlayLayer) {
         releaseJump();
         removeCompanion();
         m_fields->lastJumpHazard = nullptr;
+        m_fields->lastGapPlatform = nullptr;
+        m_fields->companionFailed = false;
         m_fields->nearestGap = -1.f;
         m_fields->decisions = 0;
         PlayLayer::resetLevel();
