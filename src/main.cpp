@@ -29,6 +29,10 @@ class $modify(AIPlayerPlayLayer, PlayLayer) {
         bool companionActive = false;
         bool companionFailed = false;
         bool companionJumpHeld = false;
+        float jumpHoldTimer = 0.f;
+        float companionJumpHoldTimer = 0.f;
+        float jumpHoldTarget = 0.08f;
+        float companionJumpHoldTarget = 0.08f;
         GameObject* lastGapPlatform = nullptr;
         GameObject* companionLastGapPlatform = nullptr;
     };
@@ -106,6 +110,8 @@ class $modify(AIPlayerPlayLayer, PlayLayer) {
             handleButton(false, 1, true);
             m_fields->jumpHeld = false;
         }
+        m_fields->jumpHoldTimer = 0.f;
+        m_fields->jumpHoldTarget = 0.08f;
     }
 
     PlayerObject* getCompanion() {
@@ -172,13 +178,25 @@ class $modify(AIPlayerPlayLayer, PlayLayer) {
         auto p = getCompanion();
         if (!p || p->m_isDead || !m_fields->companionActive || !m_player1) return;
 
-        // Horizontal motion and vertical physics belong to this PlayerObject.
-        // Only synchronize live movement configuration, never its position.
+        // GD's forward progress is driven by the live level update. A detached
+        // PlayerObject does not reliably advance along the level by itself.
+        // Follow P1's world-space X with a fixed trailing offset, while keeping
+        // this clone's Y, vertical velocity, jump state and collisions separate.
         p->m_isLocked = false;
         p->m_inputsLocked = false;
         p->m_controlsDisabled = false;
+        const float desiredX = m_player1->getPositionX() - 64.f;
+        const float currentY = p->getPositionY();
+        if (std::abs(desiredX - p->getPositionX()) > 0.01f) {
+            p->m_lastPosition = p->getPosition();
+            p->m_positionX = desiredX;
+            p->setPosition({desiredX, currentY});
+            p->setObjectRectDirty(true);
+            p->setOrientedRectDirty(true);
+        }
         p->m_playerSpeed = m_player1->m_playerSpeed;
         p->m_speedMultiplier = m_player1->m_speedMultiplier;
+        p->m_platformerXVelocity = m_player1->m_platformerXVelocity;
         p->m_isGoingLeft = m_player1->m_isGoingLeft;
         p->m_gravityMod = m_player1->m_gravityMod;
         p->m_vehicleSize = m_player1->m_vehicleSize;
@@ -313,14 +331,13 @@ class $modify(AIPlayerPlayLayer, PlayLayer) {
         float& edgeGap) {
         landingPlatform = nullptr;
         edgeGap = -1.f;
-        if (!player || !m_objects ||
-            (!player->m_isOnGround && !player->m_touchingGround)) return false;
+        if (!player || !m_objects) return false;
 
         const auto pr = player->getObjectRect();
         const float footY = pr.getMinY();
         const float centerX = (pr.getMinX() + pr.getMaxX()) * 0.5f;
 
-        auto supportAt = [&](float x, GameObject*& found) -> bool {
+        auto supportAt = [&](float x, GameObject*& found, float tolerance) -> bool {
             found = nullptr;
             float bestDelta = 100000.f;
             for (auto* object : CCArrayExt<GameObject*>(m_objects)) {
@@ -329,7 +346,7 @@ class $modify(AIPlayerPlayLayer, PlayLayer) {
                 const auto r = object->getObjectRect();
                 if (x < r.getMinX() - 1.f || x > r.getMaxX() + 1.f) continue;
                 const float delta = std::abs(r.getMaxY() - footY);
-                if (delta <= 22.f && delta < bestDelta) {
+                if (delta <= tolerance && delta < bestDelta) {
                     bestDelta = delta;
                     found = object;
                 }
@@ -338,7 +355,14 @@ class $modify(AIPlayerPlayLayer, PlayLayer) {
         };
 
         GameObject* currentSupport = nullptr;
-        if (!supportAt(centerX, currentSupport)) return false;
+        if (!supportAt(centerX, currentSupport, 22.f)) return false;
+        const float supportTop = currentSupport->getObjectRect().getMaxY();
+        // Trust measured support geometry, not just the game's transient
+        // grounded flag, which can already be false at the platform lip.
+        if (std::abs(supportTop - footY) > 10.f ||
+            ((!player->m_isOnGround && !player->m_touchingGround) &&
+             std::abs(static_cast<float>(player->m_yVelocity)) > 1.5f))
+            return false;
         float supportRight = currentSupport->getObjectRect().getMaxX();
 
         // Merge contiguous blocks/slopes into a single takeoff platform.
@@ -359,17 +383,22 @@ class $modify(AIPlayerPlayLayer, PlayLayer) {
         }
 
         edgeGap = supportRight - centerX;
-        const float speed = std::max(1.f, static_cast<float>(
-            std::abs(player->getCurrentXVelocity())));
+        const float measuredSpeed = static_cast<float>(
+            std::abs(player->getCurrentXVelocity()));
+        const float configuredSpeed = std::abs(
+            player->m_playerSpeed * player->m_speedMultiplier);
+        const float speed = std::max(1.f,
+            std::max(measuredSpeed, configuredSpeed * 0.20f));
+        // Begin the jump early enough for input latency and ascent.
         const float takeoffWindow = std::clamp(
-            speed * 5.f + pr.size.width * 0.35f, 42.f, 96.f);
+            speed * 0.65f + pr.size.width * 0.50f, 42.f, 100.f);
         if (edgeGap < -2.f || edgeGap > takeoffWindow) return false;
 
         bool gapOpened = false;
         GameObject* nextPlatform = nullptr;
         for (float x = supportRight + 2.f; x <= supportRight + 300.f; x += 2.f) {
             GameObject* support = nullptr;
-            if (!supportAt(x, support)) {
+            if (!supportAt(x, support, 100.f)) {
                 gapOpened = true;
                 continue;
             }
@@ -387,7 +416,8 @@ class $modify(AIPlayerPlayLayer, PlayLayer) {
 
         const float landingDistance =
             nextPlatform->getObjectRect().getMinX() - pr.getMaxX();
-        const float maxReach = speed * 30.f + pr.size.width + 24.f;
+        const float maxReach = std::clamp(
+            speed * 1.60f + pr.size.width * 2.5f, 90.f, 180.f);
         if (landingDistance > maxReach) return false;
 
         landingPlatform = nextPlatform;
@@ -412,7 +442,7 @@ class $modify(AIPlayerPlayLayer, PlayLayer) {
             player->m_isSwing);
     }
 
-    void updateCompanion() {
+    void updateCompanion(float dt) {
         auto companion = getCompanion();
         if (!companion || companion->m_isDead || !isCube(companion)) return;
 
@@ -433,15 +463,21 @@ class $modify(AIPlayerPlayLayer, PlayLayer) {
         if (shouldJump && !m_fields->companionJumpHeld) {
             companion->pushButton(PlayerButton::Jump);
             m_fields->companionJumpHeld = true;
+            m_fields->companionJumpHoldTimer = 0.f;
+            m_fields->companionJumpHoldTarget = gapAhead ? 0.15f : 0.08f;
             if (obstacleJump) m_fields->companionLastHazard = obstacle;
             if (gapAhead) m_fields->companionLastGapPlatform = landingPlatform;
             ++m_fields->decisions;
             log::info("[AIPlayer][COMPANION] Choice=JUMP hazardGap={:.1f} edge={:.1f}",
                 gap, platformEdgeGap);
-        } else if (m_fields->companionJumpHeld &&
-            (!companion->m_isOnGround || !shouldJump)) {
-            companion->releaseButton(PlayerButton::Jump);
-            m_fields->companionJumpHeld = false;
+        } else if (m_fields->companionJumpHeld) {
+            m_fields->companionJumpHoldTimer += dt;
+            if (m_fields->companionJumpHoldTimer >=
+                m_fields->companionJumpHoldTarget) {
+                companion->releaseButton(PlayerButton::Jump);
+                m_fields->companionJumpHeld = false;
+                m_fields->companionJumpHoldTimer = 0.f;
+            }
         }
     }
 
@@ -449,6 +485,8 @@ class $modify(AIPlayerPlayLayer, PlayLayer) {
         auto player = m_player1;
         if (!player || player->m_isDead) {
             releaseJump();
+            m_fields->lastGapPlatform = nullptr;
+            m_fields->lastJumpHazard = nullptr;
             if (m_fields->playWithMe) removeCompanion();
             return;
         }
@@ -465,8 +503,8 @@ class $modify(AIPlayerPlayLayer, PlayLayer) {
 
         if (m_fields->playWithMe) {
             if (!m_fields->companionActive && !m_fields->companionFailed) createCompanion();
-            updateCompanion();
             stepCompanion(dt);
+            updateCompanion(dt);
         } else if (m_fields->companionPlayer) {
             removeCompanion();
         }
@@ -485,13 +523,17 @@ class $modify(AIPlayerPlayLayer, PlayLayer) {
             if (shouldJump && !m_fields->jumpHeld) {
                 handleButton(true, 1, true);
                 m_fields->jumpHeld = true;
+                m_fields->jumpHoldTimer = 0.f;
+                m_fields->jumpHoldTarget = gapAhead ? 0.15f : 0.08f;
                 if (obstacleJump) m_fields->lastJumpHazard = hazard;
                 if (gapAhead) m_fields->lastGapPlatform = landingPlatform;
                 ++m_fields->decisions;
                 log::info("[AIPlayer][DECISION] Choice=JUMP obstacleGap={:.1f} platformEdge={:.1f} trigger={:.1f}",
                     gap, platformEdgeGap, trigger);
             } else if (m_fields->jumpHeld) {
-                releaseJump();
+                m_fields->jumpHoldTimer += dt;
+                if (m_fields->jumpHoldTimer >= m_fields->jumpHoldTarget)
+                    releaseJump();
             }
         } else {
             releaseJump();
@@ -511,5 +553,5 @@ class $modify(AIPlayerPlayLayer, PlayLayer) {
 };
 
 $on_mod(Loaded) {
-    log::info("AI Player v1.0.4 loaded. Zero-argument PlayLayer virtual lifecycle hooks disabled.");
+    log::info("AI Player v1.2.0 loaded. Predictive gap sensing, timed jump holds and independent companion tracking enabled.");
 }
