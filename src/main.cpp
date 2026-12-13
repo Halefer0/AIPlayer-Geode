@@ -6,7 +6,7 @@
 
 using namespace geode::prelude;
 
-// AI Player v1.0.1
+// AI Player v1.0.4
 // Independent companion PlayerObject with its own substep physics and collision pass.
 class $modify(AIPlayerPlayLayer, PlayLayer) {
     struct Fields {
@@ -510,25 +510,12 @@ class $modify(AIPlayerPlayLayer, PlayLayer) {
         }
     }
 
-    void resetLevel() {
-        releaseJump();
-        removeCompanion();
-        m_fields->lastJumpHazard = nullptr;
-        m_fields->lastGapPlatform = nullptr;
-        m_fields->companionFailed = false;
-        m_fields->nearestGap = -1.f;
-        m_fields->decisions = 0;
-        PlayLayer::resetLevel();
-        if (m_fields->playWithMe) createCompanion();
-    }
+    // Avoid PlayLayer's zero-argument virtual lifecycle hooks on Android.
+    // Their ModifyDerive address resolution is the source of the startup crash.
+    // Cocos automatically cancels this layer's scheduled aiUpdate on teardown.
 
-    void onQuit() {
-        releaseJump();
-        removeCompanion();
-        PlayLayer::onQuit();
-    }
 };
 
 $on_mod(Loaded) {
-    log::info("AI Player v1.0.3 loaded. Companion collision handling avoids PlayLayer::destroyPlayer virtual hook.");
+    log::info("AI Player v1.0.4 loaded. Zero-argument PlayLayer virtual lifecycle hooks disabled.");
 }
