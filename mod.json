@@ -1,38 +1,38 @@
 {
-  "geode": "6.0.0",
-  "gd": {
-    "android": "2.2091"
-  },
-  "id": "halefer0.ai-player",
-  "name": "AI Player",
-  "version": "v1.0.3",
-  "developer": "Halefer0",
-  "description": "Android-safe companion collision handling without PlayLayer::destroyPlayer hook.",
-  "settings": {
-    "agents-title": {
-      "type": "title",
-      "name": "AI Agents"
+    "geode": "6.0.0",
+    "gd": {
+        "android": "2.2091"
     },
-    "agent-count": {
-      "name": "Agent Quantity",
-      "description": "Number of configured AI agents (1 to 10).",
-      "type": "int",
-      "default": 1,
-      "min": 1,
-      "max": 10,
-      "control": {
-        "slider": true,
-        "slider-step": 1,
-        "input": true
-      }
-    },
-    "primary-name": {
-      "name": "Primary Agent Name",
-      "description": "Display name of the primary AI agent.",
-      "type": "string",
-      "default": "Primary",
-      "filter": "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789 _-",
-      "match": ".{1,20}"
+    "id": "halefer0.ai-player",
+    "name": "AI Player",
+    "version": "v1.0.4",
+    "developer": "Halefer0",
+    "description": "Android startup fix: avoids PlayLayer zero-argument virtual lifecycle hooks.",
+    "settings": {
+        "agents-title": {
+            "type": "title",
+            "name": "AI Agents"
+        },
+        "agent-count": {
+            "name": "Agent Quantity",
+            "description": "Number of configured AI agents (1 to 10).",
+            "type": "int",
+            "default": 1,
+            "min": 1,
+            "max": 10,
+            "control": {
+                "slider": true,
+                "slider-step": 1,
+                "input": true
+            }
+        },
+        "primary-name": {
+            "name": "Primary Agent Name",
+            "description": "Display name of the primary AI agent.",
+            "type": "string",
+            "default": "Primary",
+            "filter": "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789 _-",
+            "match": ".{1,20}"
+        }
     }
-  }
 }
