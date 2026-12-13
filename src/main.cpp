@@ -6,7 +6,7 @@
 
 using namespace geode::prelude;
 
-// AI Player v1.5.9
+// AI Player v1.5.10
 // Native dual-player companion with Globed-style death isolation and safer hazard decisions.
 class $modify(AIPlayerPlayLayer, PlayLayer) {
     static void onModify(auto& self) {
@@ -286,22 +286,49 @@ class $modify(AIPlayerPlayLayer, PlayLayer) {
         if (!player || !hazard ||
             !(player->m_isOnGround || player->m_touchingGround)) return false;
 
-        auto support = player->m_lastGroundObject;
-        if (!support || !isSupportObject(support) ||
-            support->m_isDisabled || support->m_isGroupDisabled ||
-            !support->isVisible()) return false;
-
         const auto playerRect = player->getObjectRect();
-        const auto supportRect = support->getObjectRect();
         const auto hazardRect = hazard->getObjectRect();
         const float footY = playerRect.getMinY();
+        const float centerX = (playerRect.getMinX() + playerRect.getMaxX()) * 0.5f;
 
-        if (std::abs(supportRect.getMaxY() - footY) > 14.f) return false;
+        GameObject* support = player->m_lastGroundObject;
+        auto validSupport = [&](GameObject* candidate) {
+            if (!candidate || !isSupportObject(candidate) ||
+                candidate->m_isDisabled || candidate->m_isGroupDisabled ||
+                !candidate->isVisible()) return false;
+            const auto r = candidate->getObjectRect();
+            return std::abs(r.getMaxY() - footY) <= 18.f &&
+                centerX >= r.getMinX() - 2.f &&
+                centerX <= r.getMaxX() + 2.f;
+        };
+
+        if (!validSupport(support)) {
+            support = nullptr;
+            float bestDelta = 100000.f;
+            if (m_objects) {
+                for (auto* candidate : CCArrayExt<GameObject*>(m_objects)) {
+                    if (!candidate || !isSupportObject(candidate) ||
+                        candidate->m_isDisabled || candidate->m_isGroupDisabled ||
+                        !candidate->isVisible()) continue;
+                    const auto r = candidate->getObjectRect();
+                    if (centerX < r.getMinX() - 2.f ||
+                        centerX > r.getMaxX() + 2.f) continue;
+                    const float delta = std::abs(r.getMaxY() - footY);
+                    if (delta <= 18.f && delta < bestDelta) {
+                        bestDelta = delta;
+                        support = candidate;
+                    }
+                }
+            }
+        }
+        if (!support) return false;
+
+        const auto supportRect = support->getObjectRect();
         const bool coversHazardHorizontally =
             hazardRect.getMaxX() > supportRect.getMinX() + 1.f &&
             hazardRect.getMinX() < supportRect.getMaxX() - 1.f;
         const bool hazardIsBelowFloor =
-            hazardRect.getMaxY() <= supportRect.getMaxY() + 3.f;
+            hazardRect.getMaxY() <= supportRect.getMaxY() + 8.f;
         return coversHazardHorizontally && hazardIsBelowFloor;
     }
 
@@ -366,8 +393,9 @@ class $modify(AIPlayerPlayLayer, PlayLayer) {
     // Sample support beneath the player's CENTER. Sampling the leading edge
     // loses the platform as soon as half the Cube overhangs it, too late to jump.
     bool findGapAhead(PlayerObject* player, GameObject*& landingPlatform,
-        float& edgeGap) {
+        GameObject*& takeoffPlatform, float& edgeGap) {
         landingPlatform = nullptr;
+        takeoffPlatform = nullptr;
         edgeGap = -1.f;
         if (!player || !m_objects) return false;
 
@@ -410,6 +438,7 @@ class $modify(AIPlayerPlayLayer, PlayLayer) {
         }
         const float supportTop = currentSupport->getObjectRect().getMaxY();
         if (std::abs(supportTop - footY) > 14.f) return false;
+        takeoffPlatform = currentSupport;
         float supportRight = currentSupport->getObjectRect().getMaxX();
 
         // Merge contiguous blocks/slopes into a single takeoff platform.
@@ -500,9 +529,11 @@ class $modify(AIPlayerPlayLayer, PlayLayer) {
         float gap = -1.f;
         auto obstacle = findNearestObstacle(companion, gap);
         GameObject* landingPlatform = nullptr;
+        GameObject* takeoffPlatform = nullptr;
         float platformEdgeGap = -1.f;
-        const bool gapAhead = findGapAhead(companion, landingPlatform, platformEdgeGap) &&
-            landingPlatform != m_fields->companionLastGapPlatform;
+        const bool gapAhead = findGapAhead(companion, landingPlatform,
+            takeoffPlatform, platformEdgeGap) &&
+            takeoffPlatform != m_fields->companionLastGapPlatform;
         const bool elevatedHazardAhead = hasElevatedHazardAhead(companion);
         m_fields->companionEdgeGap = platformEdgeGap;
 
@@ -511,7 +542,9 @@ class $modify(AIPlayerPlayLayer, PlayLayer) {
         // when m_isOnGround is true. m_touchingGround alone can merely buffer
         // the press, which is too late when a spike is already close.
         const bool companionGrounded = companion->m_isOnGround ||
-            companion->m_touchingGround;
+            companion->m_touchingGround ||
+            (companion->m_collisionLogBottom &&
+             companion->m_collisionLogBottom->count() > 0);
         const bool obstacleJump = companionGrounded && !elevatedHazardAhead && obstacle &&
             gap > -6.f && gap <= trigger &&
             obstacle != m_fields->companionLastHazard;
@@ -523,7 +556,7 @@ class $modify(AIPlayerPlayLayer, PlayLayer) {
             m_fields->companionJumpHoldTimer = 0.f;
             m_fields->companionJumpHoldTarget = gapAhead ? 0.15f : 0.08f;
             if (obstacleJump) m_fields->companionLastHazard = obstacle;
-            if (gapAhead) m_fields->companionLastGapPlatform = landingPlatform;
+            if (gapAhead) m_fields->companionLastGapPlatform = takeoffPlatform;
             ++m_fields->decisions;
             log::info("[AIPlayer][COMPANION] Choice=JUMP hazardGap={:.1f} edge={:.1f}",
                 gap, platformEdgeGap);
@@ -568,9 +601,11 @@ class $modify(AIPlayerPlayLayer, PlayLayer) {
 
         if (m_fields->playForMe) {
             GameObject* landingPlatform = nullptr;
+            GameObject* takeoffPlatform = nullptr;
             float platformEdgeGap = -1.f;
-            const bool gapAhead = findGapAhead(player, landingPlatform, platformEdgeGap) &&
-                landingPlatform != m_fields->lastGapPlatform;
+            const bool gapAhead = findGapAhead(player, landingPlatform,
+                takeoffPlatform, platformEdgeGap) &&
+                takeoffPlatform != m_fields->lastGapPlatform;
             const bool elevatedHazardAhead = hasElevatedHazardAhead(player);
             m_fields->lastEdgeGap = platformEdgeGap;
             const float trigger = jumpTriggerDistance(hazard);
@@ -585,7 +620,7 @@ class $modify(AIPlayerPlayLayer, PlayLayer) {
                 m_fields->jumpHoldTimer = 0.f;
                 m_fields->jumpHoldTarget = gapAhead ? 0.15f : 0.08f;
                 if (obstacleJump) m_fields->lastJumpHazard = hazard;
-                if (gapAhead) m_fields->lastGapPlatform = landingPlatform;
+                if (gapAhead) m_fields->lastGapPlatform = takeoffPlatform;
                 ++m_fields->decisions;
                 log::info("[AIPlayer][DECISION] Choice=JUMP obstacleGap={:.1f} platformEdge={:.1f} trigger={:.1f}",
                     gap, platformEdgeGap, trigger);
