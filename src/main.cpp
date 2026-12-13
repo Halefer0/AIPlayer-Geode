@@ -56,6 +56,10 @@ class $modify(AIPlayerPlayLayer, PlayLayer) {
         float companionJumpHoldTimer = 0.f;
         float jumpHoldTarget = 0.08f;
         float companionJumpHoldTarget = 0.08f;
+        float pendingMainJumpSeconds = -1.f;
+        float pendingCompanionJumpSeconds = -1.f;
+        int pendingMainJumpDelayTicks = 0;
+        int pendingCompanionJumpDelayTicks = 0;
         GameObject* lastGapPlatform = nullptr;
         GameObject* companionLastGapPlatform = nullptr;
         AIPlayerPlayLayer* owner = nullptr;
@@ -185,6 +189,10 @@ class $modify(AIPlayerPlayLayer, PlayLayer) {
         companion->m_isLocked = false;
         companion->m_playEffects = false;
         companion->m_hasNoEffects = true;
+        // PlayerObject is a composite sprite: cascade the tint so the
+        // icon/vehicle/glow child sprites do not remain black after copyAttributes.
+        companion->setCascadeColorEnabled(true);
+        companion->setCascadeOpacityEnabled(true);
         companion->setColor({100, 220, 255});
         companion->setOpacity(230);
         companion->setVisible(true);
@@ -513,14 +521,15 @@ class $modify(AIPlayerPlayLayer, PlayLayer) {
             player->m_isSwing);
     }
 
-    bool simulationRecommendsJump(PlayerObject* player) {
+    bool simulationRecommendsJump(PlayerObject* player, int& delayTicks) {
         auto sim = m_fields->simulatorPlayer.data();
+        delayTicks = 0;
         if (!player || !sim) return false;
 
-        // Compare both branches at the SAME simulated time. Stopping the
-        // jump branch on landing but letting the no-input branch continue
-        // makes the baseline travel farther simply because it ran longer;
-        // that caused every safe jump to be rejected.
+        // First establish what happens with no input. Then replay the same
+        // real GD physics with a jump at successive 240-Hz ticks. This finds
+        // the latest safe takeoff window instead of assuming the first
+        // detected nearby floor is immediately jumpable.
         pib::SimRequest baseline;
         baseline.source = player;
         baseline.horizon = 120;
@@ -528,46 +537,54 @@ class $modify(AIPlayerPlayLayer, PlayLayer) {
         baseline.stopOnNewOrb = false;
         const auto baseResult = pib::Simulator::get().run(this, sim, baseline);
         const float baseY = pib::Simulator::get().finalY();
-
-        pib::SimRequest jump;
-        jump.source = player;
-        jump.inputs.push_back({0, true});
-        jump.inputs.push_back({4, false});
-        jump.evaluatedTick = 0;
-        jump.actWindow = 8;
-        jump.horizon = 120;
-        jump.stopOnLanding = false;
-        jump.stopOnNewOrb = false;
-        const auto jumpResult = pib::Simulator::get().run(this, sim, jump);
-        const float jumpY = pib::Simulator::get().finalY();
-
-        // The player normally advances with the level's horizontal motion;
-        // jumping does not necessarily change its X coordinate. Comparing X
-        // therefore rejects valid jumps. Compare the real collision outcomes
-        // and vertical state from the same 120-tick runtime simulation.
-        if (jumpResult.outcome != pib::SimOutcome::Survived)
-            return false;
-
-        if (baseResult.outcome == pib::SimOutcome::Died)
-            return true;
-
-        // A gap can leave the baseline falling without reaching the death
-        // boundary during this horizon. Accept the jump only when the
-        // no-input branch has actually dropped and the jump branch is
-        // demonstrably higher at the same tick.
         const float startY = player->getPositionY();
-        const bool baselineFalling = baseResult.outcome == pib::SimOutcome::Survived &&
-            baseY < startY - 12.f;
-        const bool jumpChangedTrajectory = jumpY > baseY + 18.f;
-        const bool acted = jumpResult.acted ||
-            std::abs(jumpY - startY) > std::abs(baseY - startY) + 18.f;
 
-        const bool recommend = baselineFalling && jumpChangedTrajectory && acted;
-        log::info("[AIPlayer][SIM] base={} jump={} acted={} y0={:.1f} yBase={:.1f} yJump={:.1f} recommend={}",
-            static_cast<int>(baseResult.outcome),
-            static_cast<int>(jumpResult.outcome), jumpResult.acted,
-            startY, baseY, jumpY, recommend);
-        return recommend;
+        const bool baselineDies = baseResult.outcome == pib::SimOutcome::Died;
+        const bool baselineFalls = baseResult.outcome == pib::SimOutcome::Survived &&
+            baseY < startY - 12.f;
+        if (!baselineDies && !baselineFalls) {
+            log::info("[AIPlayer][SIM] no jump needed/uncertain base={} y0={:.1f} yBase={:.1f}",
+                static_cast<int>(baseResult.outcome), startY, baseY);
+            return false;
+        }
+
+        // Search in 1-tick increments. A delay is only accepted if the full
+        // branch survives GD's collision solver and the no-input branch does not.
+        // The first surviving branch is the earliest safe response.
+        for (int delay = 0; delay <= 24; ++delay) {
+            pib::SimRequest candidate;
+            candidate.source = player;
+            candidate.inputs.push_back({delay, true});
+            candidate.inputs.push_back({delay + 4, false});
+            candidate.evaluatedTick = delay;
+            candidate.actWindow = 8;
+            candidate.horizon = 120;
+            candidate.stopOnLanding = false;
+            candidate.stopOnNewOrb = false;
+
+            const auto result = pib::Simulator::get().run(this, sim, candidate);
+            const float candidateY = pib::Simulator::get().finalY();
+            const bool trajectoryChanged = candidateY > baseY + 18.f;
+            const bool inputActed = result.acted ||
+                std::abs(candidateY - baseY) > 18.f;
+            const bool preventsDeath = baselineDies &&
+                result.outcome == pib::SimOutcome::Survived;
+            const bool savesFromFall = baselineFalls &&
+                result.outcome == pib::SimOutcome::Survived &&
+                trajectoryChanged && inputActed;
+
+            if (result.outcome == pib::SimOutcome::Survived &&
+                (preventsDeath || savesFromFall)) {
+                delayTicks = delay;
+                log::info("[AIPlayer][SIM] safe takeoff delay={} base={} jump={} y0={:.1f} yBase={:.1f} yJump={:.1f}",
+                    delay, static_cast<int>(baseResult.outcome),
+                    static_cast<int>(result.outcome), startY, baseY, candidateY);
+                return true;
+            }
+        }
+
+        log::info("[AIPlayer][SIM] no safe takeoff found in 25 ticks; refusing speculative jump");
+        return false;
     }
 
     bool groundedForDecision(PlayerObject* player) {
@@ -587,6 +604,20 @@ class $modify(AIPlayerPlayLayer, PlayLayer) {
         const bool gapAhead = findGapAhead(companion, landing, takeoff, edge);
         m_fields->companionEdgeGap = edge;
 
+        if (m_fields->pendingCompanionJumpSeconds >= 0.f) {
+            m_fields->pendingCompanionJumpSeconds -= dt;
+            if (m_fields->pendingCompanionJumpSeconds <= 0.f) {
+                m_fields->pendingCompanionJumpSeconds = -1.f;
+                if (groundedForDecision(companion)) {
+                    companion->pushButton(PlayerButton::Jump);
+                    m_fields->companionJumpHeld = true;
+                    m_fields->companionJumpHoldTimer = 0.f;
+                    ++m_fields->decisions;
+                    log::info("[AIPlayer][COMPANION] delayed simulated jump executed");
+                }
+            }
+        }
+
         if (m_fields->companionJumpHeld) {
             m_fields->companionJumpHoldTimer += dt;
             if (m_fields->companionJumpHoldTimer >= 0.055f) {
@@ -602,14 +633,15 @@ class $modify(AIPlayerPlayLayer, PlayLayer) {
             m_fields->simulationCooldown > 0.f) return;
 
         m_fields->simulationCooldown = 0.075f;
-        if (simulationRecommendsJump(companion)) {
-            companion->pushButton(PlayerButton::Jump);
-            m_fields->companionJumpHeld = true;
-            m_fields->companionJumpHoldTimer = 0.f;
+        int delayTicks = 0;
+        if (simulationRecommendsJump(companion, delayTicks)) {
+            m_fields->pendingCompanionJumpDelayTicks = delayTicks;
+            m_fields->pendingCompanionJumpSeconds =
+                static_cast<float>(delayTicks) * pib::Simulator::get().tickDelta() / 60.f;
             m_fields->companionLastHazard = obstacle;
             m_fields->companionLastGapPlatform = takeoff;
-            ++m_fields->decisions;
-            log::info("[AIPlayer][COMPANION] SIMULATION Choice=JUMP gap={:.1f} edge={:.1f}", gap, edge);
+            log::info("[AIPlayer][COMPANION] SIMULATION Choice=JUMP delay={} gap={:.1f} edge={:.1f}",
+                delayTicks, gap, edge);
         }
     }
 
@@ -689,6 +721,20 @@ class $modify(AIPlayerPlayLayer, PlayLayer) {
             const bool gapAhead = findGapAhead(player, landing, takeoff, edge);
             m_fields->lastEdgeGap = edge;
 
+            if (m_fields->pendingMainJumpSeconds >= 0.f) {
+                m_fields->pendingMainJumpSeconds -= dt;
+                if (m_fields->pendingMainJumpSeconds <= 0.f) {
+                    m_fields->pendingMainJumpSeconds = -1.f;
+                    if (groundedForDecision(player)) {
+                        handleButton(true, 1, true);
+                        m_fields->jumpHeld = true;
+                        m_fields->jumpHoldTimer = 0.f;
+                        ++m_fields->decisions;
+                        log::info("[AIPlayer][DECISION] delayed simulated jump executed");
+                    }
+                }
+            }
+
             if (m_fields->jumpHeld) {
                 m_fields->jumpHoldTimer += dt;
                 if (m_fields->jumpHoldTimer >= 0.055f) releaseJump();
@@ -697,13 +743,13 @@ class $modify(AIPlayerPlayLayer, PlayLayer) {
                 if (candidate && groundedForDecision(player) &&
                     m_fields->simulationCooldown <= 0.f) {
                     m_fields->simulationCooldown = 0.075f;
-                    if (simulationRecommendsJump(player)) {
-                        handleButton(true, 1, true);
-                        m_fields->jumpHeld = true;
-                        m_fields->jumpHoldTimer = 0.f;
-                        ++m_fields->decisions;
-                        log::info("[AIPlayer][DECISION] Runtime simulation Choice=JUMP gap={:.1f} edge={:.1f}",
-                            gap, edge);
+                    int delayTicks = 0;
+                    if (simulationRecommendsJump(player, delayTicks)) {
+                        m_fields->pendingMainJumpDelayTicks = delayTicks;
+                        m_fields->pendingMainJumpSeconds =
+                            static_cast<float>(delayTicks) * pib::Simulator::get().tickDelta() / 60.f;
+                        log::info("[AIPlayer][DECISION] Runtime simulation Choice=JUMP delay={} gap={:.1f} edge={:.1f}",
+                            delayTicks, gap, edge);
                     }
                 }
             }
