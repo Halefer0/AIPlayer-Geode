@@ -5,9 +5,9 @@
     },
     "id": "halefer0.ai-player",
     "name": "AI Player",
-    "version": "v1.5.8",
+    "version": "v1.5.9",
     "developer": "Halefer0",
-    "description": "Uses Geometry Dash's native second player for Play With Me and removes the old manual clone physics and ballistic gap predictor.",
+    "description": "Uses native second-player death isolation inspired by Globed and support-aware hazard decisions that avoid jumping toward elevated spikes.",
     "settings": {
         "agents-title": {
             "type": "title",
