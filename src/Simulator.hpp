@@ -41,8 +41,9 @@ namespace pib {
         // Total ticks to simulate.
         int horizon = 60;
         // End as Survived after at least 6 airborne ticks followed by 3
-        // consecutive grounded ticks; a path that never leaves the ground is
-        // also safe. Running out mid-fall is Fell.
+        // consecutive ticks with grounded state AND bottom collision contact;
+        // a path that never leaves the ground is also safe. Running out
+        // without a confirmed top landing is Fell.
         bool stopOnLanding = false;
         // End as Survived when the player reaches an orb it wasn't touching
         // at the start: from there the outcome depends on the next click.
