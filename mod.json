@@ -1,0 +1,11 @@
+{
+  "geode": "6.0.0",
+  "gd": {
+    "android": "2.2091"
+  },
+  "id": "halefer0.ai-player",
+  "name": "AI Player",
+  "version": "v0.1.0",
+  "developer": "Halefer0",
+  "description": "An independent learning AI player for Geometry Dash."
+}
