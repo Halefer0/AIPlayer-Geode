@@ -1,13 +1,19 @@
 #include <Geode/Geode.hpp>
 #include <Geode/modify/PlayLayer.hpp>
+#include "Simulator.hpp"
 #include <algorithm>
 #include <cmath>
 #include <string>
+#include <vector>
 
 using namespace geode::prelude;
 
-// AI Player v1.5.10
-// Native dual-player companion; platform shielding and takeoff-platform re-arming fixes.
+// AI Player v1.6.0
+// Runtime collision simulation and an independently ticked companion PlayerObject.
+class AIPlayerPlayLayer;
+static AIPlayerPlayLayer* g_aiPlayerLayer = nullptr;
+static bool g_companionStepActive = false;
+
 class $modify(AIPlayerPlayLayer, PlayLayer) {
     static void onModify(auto& self) {
         // Match Globed's late destroyPlayer hook so the companion death can be
@@ -26,6 +32,9 @@ class $modify(AIPlayerPlayLayer, PlayLayer) {
         GameObject* lastJumpHazard = nullptr;
         GameObject* companionLastHazard = nullptr;
         GameObject* companionDeathObject = nullptr;
+        Ref<CCLayer> simulatorContainer;
+        Ref<PlayerObject> simulatorPlayer;
+        float simulationCooldown = 0.f;
         Ref<CCMenu> menu;
         Ref<CCMenuItemLabel> playForMeButton;
         Ref<CCMenuItemLabel> playWithMeButton;
@@ -45,10 +54,24 @@ class $modify(AIPlayerPlayLayer, PlayLayer) {
         float companionJumpHoldTarget = 0.08f;
         GameObject* lastGapPlatform = nullptr;
         GameObject* companionLastGapPlatform = nullptr;
+        AIPlayerPlayLayer* owner = nullptr;
+        ~Fields() { if (owner && g_aiPlayerLayer == owner) g_aiPlayerLayer = nullptr; }
     };
 
     bool init(GJGameLevel* level, bool dontCreateObjects) {
         if (!PlayLayer::init(level, dontCreateObjects)) return false;
+        g_aiPlayerLayer = this;
+        m_fields->owner = this;
+
+        auto simContainer = CCLayer::create();
+        simContainer->setVisible(false);
+        m_objectLayer->addChild(simContainer);
+        auto sim = PlayerObject::create(1, 1, this, simContainer, true);
+        if (!sim) return false;
+        sim->setVisible(false);
+        simContainer->addChild(sim);
+        m_fields->simulatorContainer = simContainer;
+        m_fields->simulatorPlayer = sim;
 
         auto forMe = CCMenuItemLabel::create(
             CCLabelBMFont::create("FOR: OFF", "bigFont.fnt"),
@@ -125,45 +148,31 @@ class $modify(AIPlayerPlayLayer, PlayLayer) {
     }
 
     PlayerObject* getCompanion() {
-        return m_fields->companionActive ? m_player2 : nullptr;
+        return m_fields->companionActive ? m_fields->companionPlayer.data() : nullptr;
+    }
+
+    bool isCompanionPlayer(PlayerObject* player) {
+        return player && player == m_fields->companionPlayer.data();
     }
 
     void createCompanion() {
-        if (m_fields->companionActive || m_fields->companionFailed ||
-            !m_player1 || !m_levelSettings) return;
+        if (m_fields->companionActive || !m_fields->playWithMe || !m_player1) return;
 
-        // Use Geometry Dash's native second PlayerObject. The engine now owns
-        // its update, movement, collision, rotation and world progression.
-        m_fields->previousTwoPlayerMode = m_levelSettings->m_twoPlayerMode;
-        m_fields->changedTwoPlayerMode = !m_levelSettings->m_twoPlayerMode;
-        m_fields->previousUnlinkDualGravity = m_gameState.m_unlinkDualGravity;
+        auto container = CCLayer::create();
+        if (!container) return;
+        container->setVisible(true);
+        m_objectLayer->addChild(container);
 
-        if (!m_gameState.m_isDualMode) {
-            m_fields->companionOwnsDualMode = true;
-            m_levelSettings->m_twoPlayerMode = true;
-            m_gameState.m_unlinkDualGravity = true;
-            toggleDualMode(nullptr, true, m_player1, true);
-        } else {
-            m_fields->companionOwnsDualMode = false;
-            // In an existing dual level, preserve its native dual setup.
-            m_levelSettings->m_twoPlayerMode = true;
-        }
-
-        auto companion = m_player2;
+        auto companion = PlayerObject::create(1, 1, this, container, true);
         if (!companion) {
-            log::error("[AIPlayer] Native m_player2 was not created by dual mode");
-            if (m_fields->companionOwnsDualMode) {
-                toggleDualMode(nullptr, false, m_player1, true);
-                m_fields->companionOwnsDualMode = false;
-            }
-            m_levelSettings->m_twoPlayerMode = m_fields->previousTwoPlayerMode;
-            m_gameState.m_unlinkDualGravity = m_fields->previousUnlinkDualGravity;
+            container->removeFromParentAndCleanup(true);
+            log::error("[AIPlayer] Could not create independent companion PlayerObject");
             return;
         }
-
+        container->addChild(companion);
         companion->copyAttributes(m_player1);
-        const auto p1pos = m_player1->getPosition();
-        companion->setPosition({p1pos.x - 64.f, p1pos.y});
+        const auto p = m_player1->getPosition();
+        companion->setPosition({p.x - 48.f, p.y});
         companion->m_lastPosition = companion->getPosition();
         companion->m_isOnGround = m_player1->m_isOnGround;
         companion->m_touchingGround = m_player1->m_touchingGround;
@@ -176,7 +185,7 @@ class $modify(AIPlayerPlayLayer, PlayLayer) {
         companion->setOpacity(230);
         companion->setVisible(true);
 
-        m_fields->companionContainer = nullptr;
+        m_fields->companionContainer = container;
         m_fields->companionPlayer = companion;
         m_fields->companionActive = true;
         m_fields->companionFailed = false;
@@ -184,61 +193,39 @@ class $modify(AIPlayerPlayLayer, PlayLayer) {
         m_fields->companionLastHazard = nullptr;
         m_fields->companionDeathObject = nullptr;
         m_fields->companionLastGapPlatform = nullptr;
-        log::info("[AIPlayer] Play With Me now controls native GJBaseGameLayer::m_player2");
+        log::info("[AIPlayer] Independent companion created; native dual mode untouched");
     }
 
     void removeCompanion() {
-        auto companion = getCompanion();
-        if (companion && m_fields->companionJumpHeld) {
+        auto companion = m_fields->companionPlayer.data();
+        if (companion && m_fields->companionJumpHeld)
             companion->releaseButton(PlayerButton::Jump);
-            m_fields->companionJumpHeld = false;
-        }
-
+        m_fields->companionJumpHeld = false;
         m_fields->companionActive = false;
         m_fields->companionFailed = false;
+        if (auto container = m_fields->companionContainer.data())
+            container->removeFromParentAndCleanup(true);
         m_fields->companionPlayer = nullptr;
         m_fields->companionContainer = nullptr;
         m_fields->companionLastHazard = nullptr;
         m_fields->companionDeathObject = nullptr;
         m_fields->companionLastGapPlatform = nullptr;
-
-        if (m_fields->companionOwnsDualMode && m_gameState.m_isDualMode) {
-            toggleDualMode(nullptr, false, m_player1, true);
-        }
-        m_fields->companionOwnsDualMode = false;
-
-        if (m_levelSettings && m_fields->changedTwoPlayerMode)
-            m_levelSettings->m_twoPlayerMode = m_fields->previousTwoPlayerMode;
-        m_fields->changedTwoPlayerMode = false;
-        m_gameState.m_unlinkDualGravity = m_fields->previousUnlinkDualGravity;
     }
 
     $override
     void destroyPlayer(PlayerObject* player, GameObject* object) {
-        // Globed-style isolation: intercept the non-primary player before the
-        // vanilla dual-mode handler propagates its death to the other player.
-        if (m_fields->playWithMe && player && player == m_player2) {
+        if (Simulator::get().isSimPlayer(player)) {
+            Simulator::get().markDead();
+            return;
+        }
+        if (m_fields->playWithMe && isCompanionPlayer(player)) {
             player->releaseButton(PlayerButton::Jump);
             player->setVisible(false);
             player->m_isDead = true;
-            m_fields->companionDeathObject = object;
             m_fields->companionJumpHeld = false;
-            m_fields->companionActive = false;
-            m_fields->companionFailed = true;
-            log::info("[AIPlayer][COMPANION] Native P2 death intercepted before dual-mode propagation");
+            log::info("[AIPlayer][COMPANION] Independent companion death isolated");
             return;
         }
-
-        // If vanilla dual mode reports the same collision against P1 after
-        // P2's death, suppress only that matching event. P1 still dies to
-        // independent hazards, spikes and ordinary level collisions.
-        if (m_fields->playWithMe && player == m_player1 &&
-            m_fields->companionFailed && object &&
-            object == m_fields->companionDeathObject) {
-            log::info("[AIPlayer][COMPANION] Suppressed matching dual-mode death propagation to P1");
-            return;
-        }
-
         PlayLayer::destroyPlayer(player, object);
     }
 
@@ -522,55 +509,111 @@ class $modify(AIPlayerPlayLayer, PlayLayer) {
             player->m_isSwing);
     }
 
+    bool simulationRecommendsJump(PlayerObject* player) {
+        auto sim = m_fields->simulatorPlayer.data();
+        if (!player || !sim) return false;
+
+        pib::SimRequest baseline;
+        baseline.source = player;
+        baseline.horizon = 160;
+        baseline.stopOnLanding = true;
+        baseline.stopOnNewOrb = false;
+        const auto baseResult = pib::Simulator::get().run(this, sim, baseline);
+        const float baseX = pib::Simulator::get().finalX();
+
+        pib::SimRequest jump;
+        jump.source = player;
+        jump.inputs.push_back({0, true});
+        jump.inputs.push_back({4, false});
+        jump.evaluatedTick = 0;
+        jump.actWindow = 8;
+        jump.horizon = 160;
+        jump.stopOnLanding = true;
+        jump.stopOnNewOrb = false;
+        const auto jumpResult = pib::Simulator::get().run(this, sim, jump);
+        const float jumpX = pib::Simulator::get().finalX();
+
+        if (!jumpResult.acted || jumpResult.outcome != pib::SimOutcome::Survived)
+            return false;
+
+        // A jump is justified only if it prevents a predicted death or gets
+        // past a solid obstruction that stopped the no-input simulation.
+        if (baseResult.outcome == pib::SimOutcome::Died) return true;
+        return baseResult.outcome == pib::SimOutcome::Survived &&
+            jumpX > baseX + 12.f;
+    }
+
+    bool groundedForDecision(PlayerObject* player) {
+        return player && (player->m_isOnGround || player->m_touchingGround ||
+            (player->m_collisionLogBottom && player->m_collisionLogBottom->count() > 0));
+    }
+
     void updateCompanion(float dt) {
         auto companion = getCompanion();
         if (!companion || companion->m_isDead || !isCube(companion)) return;
 
         float gap = -1.f;
         auto obstacle = findNearestObstacle(companion, gap);
-        GameObject* landingPlatform = nullptr;
-        GameObject* takeoffPlatform = nullptr;
-        float platformEdgeGap = -1.f;
-        const bool gapAhead = findGapAhead(companion, landingPlatform,
-            takeoffPlatform, platformEdgeGap) &&
-            takeoffPlatform != m_fields->companionLastGapPlatform;
-        const bool elevatedHazardAhead = hasElevatedHazardAhead(companion);
-        m_fields->companionEdgeGap = platformEdgeGap;
+        GameObject* landing = nullptr;
+        GameObject* takeoff = nullptr;
+        float edge = -1.f;
+        const bool gapAhead = findGapAhead(companion, landing, takeoff, edge);
+        m_fields->companionEdgeGap = edge;
 
-        const float trigger = jumpTriggerDistance(obstacle);
-        // PlayerObject::pushButton starts the cube jump immediately only
-        // when m_isOnGround is true. m_touchingGround alone can merely buffer
-        // the press, which is too late when a spike is already close.
-        const bool companionGrounded = companion->m_isOnGround ||
-            companion->m_touchingGround ||
-            (companion->m_collisionLogBottom &&
-             companion->m_collisionLogBottom->count() > 0);
-        const bool obstacleJump = companionGrounded && !elevatedHazardAhead && obstacle &&
-            gap > -6.f && gap <= trigger &&
-            obstacle != m_fields->companionLastHazard;
-        const bool shouldJump = !elevatedHazardAhead && (obstacleJump || gapAhead);
-
-        if (shouldJump && !m_fields->companionJumpHeld) {
-            companion->pushButton(PlayerButton::Jump);
-            m_fields->companionJumpHeld = true;
-            m_fields->companionJumpHoldTimer = 0.f;
-            m_fields->companionJumpHoldTarget = gapAhead ? 0.15f : 0.08f;
-            if (obstacleJump) m_fields->companionLastHazard = obstacle;
-            if (gapAhead) m_fields->companionLastGapPlatform = takeoffPlatform;
-            ++m_fields->decisions;
-            log::info("[AIPlayer][COMPANION] Choice=JUMP hazardGap={:.1f} edge={:.1f}",
-                gap, platformEdgeGap);
-        } else if (m_fields->companionJumpHeld) {
+        if (m_fields->companionJumpHeld) {
             m_fields->companionJumpHoldTimer += dt;
-            if (m_fields->companionJumpHoldTimer >=
-                m_fields->companionJumpHoldTarget) {
+            if (m_fields->companionJumpHoldTimer >= 0.055f) {
                 companion->releaseButton(PlayerButton::Jump);
                 m_fields->companionJumpHeld = false;
                 m_fields->companionJumpHoldTimer = 0.f;
             }
+            return;
+        }
+
+        const bool candidate = gapAhead || (obstacle && gap >= -6.f && gap <= 110.f);
+        if (!candidate || !groundedForDecision(companion) ||
+            m_fields->simulationCooldown > 0.f) return;
+
+        m_fields->simulationCooldown = 0.075f;
+        if (simulationRecommendsJump(companion)) {
+            companion->pushButton(PlayerButton::Jump);
+            m_fields->companionJumpHeld = true;
+            m_fields->companionJumpHoldTimer = 0.f;
+            m_fields->companionLastHazard = obstacle;
+            m_fields->companionLastGapPlatform = takeoff;
+            ++m_fields->decisions;
+            log::info("[AIPlayer][COMPANION] SIMULATION Choice=JUMP gap={:.1f} edge={:.1f}", gap, edge);
         }
     }
 
+    void tickCompanion(float dt) {
+        auto companion = getCompanion();
+        if (!companion || companion->m_isDead || !m_fields->playWithMe ||
+            pib::Simulator::get().active()) return;
+
+        g_companionStepActive = true;
+        companion->m_totalTime += dt / 60.0;
+        companion->resetTouchedRings(false);
+        if (companion->m_collisionLogTop) companion->m_collisionLogTop->removeAllObjects();
+        if (companion->m_collisionLogBottom) companion->m_collisionLogBottom->removeAllObjects();
+        if (companion->m_collisionLogLeft) companion->m_collisionLogLeft->removeAllObjects();
+        if (companion->m_collisionLogRight) companion->m_collisionLogRight->removeAllObjects();
+        companion->m_prevCollisionBottom = companion->m_lastCollisionBottom;
+        companion->m_prevCollisionTop = companion->m_lastCollisionTop;
+        companion->m_lastCollisionBottom = -1;
+        companion->m_lastCollisionTop = -1;
+        companion->m_lastCollisionLeft = -1;
+        companion->m_lastCollisionRight = -1;
+        companion->updateInternalActions(dt);
+        companion->update(dt);
+        this->checkCollisions(companion, dt, false);
+        if (!companion->m_isDead) {
+            companion->m_unkUnused3 = companion->getRotation();
+            companion->updateRotation(dt);
+            companion->m_shipRotation = companion->getPosition();
+        }
+        g_companionStepActive = false;
+    }
     void aiUpdate(float dt) {
         auto player = m_player1;
         if (!player || player->m_isDead) {
@@ -581,6 +624,7 @@ class $modify(AIPlayerPlayLayer, PlayLayer) {
             return;
         }
 
+        m_fields->simulationCooldown = std::max(0.f, m_fields->simulationCooldown - dt);
         if (!isCube(player)) {
             releaseJump();
             if (m_fields->status) m_fields->status->setString("AI | CUBE MODE ONLY");
@@ -588,46 +632,45 @@ class $modify(AIPlayerPlayLayer, PlayLayer) {
         }
 
         float gap = -1.f;
-        auto hazard = findNearestObstacle(player, gap);
+        auto obstacle = findNearestObstacle(player, gap);
         m_fields->nearestGap = gap;
 
         if (m_fields->playWithMe) {
-            if (!m_fields->companionActive && !m_fields->companionFailed) createCompanion();
-            // Native m_player2 is updated by Geometry Dash's normal game loop.
+            auto companion = getCompanion();
+            if (companion && companion->m_isDead) {
+                removeCompanion();
+                companion = nullptr;
+            }
+            if (!companion) createCompanion();
             updateCompanion(dt);
         } else if (m_fields->companionPlayer) {
             removeCompanion();
         }
 
         if (m_fields->playForMe) {
-            GameObject* landingPlatform = nullptr;
-            GameObject* takeoffPlatform = nullptr;
-            float platformEdgeGap = -1.f;
-            const bool gapAhead = findGapAhead(player, landingPlatform,
-                takeoffPlatform, platformEdgeGap) &&
-                takeoffPlatform != m_fields->lastGapPlatform;
-            const bool elevatedHazardAhead = hasElevatedHazardAhead(player);
-            m_fields->lastEdgeGap = platformEdgeGap;
-            const float trigger = jumpTriggerDistance(hazard);
-            const bool playerGrounded = player->m_isOnGround || player->m_touchingGround;
-            const bool obstacleJump = playerGrounded && !elevatedHazardAhead && hazard &&
-                gap > -6.f &&
-                gap <= trigger && hazard != m_fields->lastJumpHazard;
-            const bool shouldJump = !elevatedHazardAhead && (obstacleJump || gapAhead);
-            if (shouldJump && !m_fields->jumpHeld) {
-                handleButton(true, 1, true);
-                m_fields->jumpHeld = true;
-                m_fields->jumpHoldTimer = 0.f;
-                m_fields->jumpHoldTarget = gapAhead ? 0.15f : 0.08f;
-                if (obstacleJump) m_fields->lastJumpHazard = hazard;
-                if (gapAhead) m_fields->lastGapPlatform = takeoffPlatform;
-                ++m_fields->decisions;
-                log::info("[AIPlayer][DECISION] Choice=JUMP obstacleGap={:.1f} platformEdge={:.1f} trigger={:.1f}",
-                    gap, platformEdgeGap, trigger);
-            } else if (m_fields->jumpHeld) {
+            GameObject* landing = nullptr;
+            GameObject* takeoff = nullptr;
+            float edge = -1.f;
+            const bool gapAhead = findGapAhead(player, landing, takeoff, edge);
+            m_fields->lastEdgeGap = edge;
+
+            if (m_fields->jumpHeld) {
                 m_fields->jumpHoldTimer += dt;
-                if (m_fields->jumpHoldTimer >= m_fields->jumpHoldTarget)
-                    releaseJump();
+                if (m_fields->jumpHoldTimer >= 0.055f) releaseJump();
+            } else {
+                const bool candidate = gapAhead || (obstacle && gap >= -6.f && gap <= 110.f);
+                if (candidate && groundedForDecision(player) &&
+                    m_fields->simulationCooldown <= 0.f) {
+                    m_fields->simulationCooldown = 0.075f;
+                    if (simulationRecommendsJump(player)) {
+                        handleButton(true, 1, true);
+                        m_fields->jumpHeld = true;
+                        m_fields->jumpHoldTimer = 0.f;
+                        ++m_fields->decisions;
+                        log::info("[AIPlayer][DECISION] Runtime simulation Choice=JUMP gap={:.1f} edge={:.1f}",
+                            gap, edge);
+                    }
+                }
             }
         } else {
             releaseJump();
@@ -639,13 +682,75 @@ class $modify(AIPlayerPlayLayer, PlayLayer) {
             updateStatus();
         }
     }
+    // Called immediately after the primary player's physics update, preserving
+    // the game's own tick cadence for the independent companion.
+    void onPrimaryPhysicsTick(float dt) {
+        if (m_fields->playWithMe) tickCompanion(dt);
+    }
 
     // Avoid PlayLayer's zero-argument virtual lifecycle hooks on Android.
-    // Their ModifyDerive address resolution is the source of the startup crash.
     // Cocos automatically cancels this layer's scheduled aiUpdate on teardown.
+};
 
+class $modify(AIPlayerPhysicsLayer, GJBaseGameLayer) {
+    void collisionCheckObjects(PlayerObject* player, std::vector<GameObject*>* objects,
+        int count, float dt) {
+        auto& sim = pib::Simulator::get();
+        const bool companion = g_aiPlayerLayer && g_aiPlayerLayer->isCompanionPlayer(player);
+        if ((!sim.isSimPlayer(player) && !companion) || !objects)
+            return GJBaseGameLayer::collisionCheckObjects(player, objects, count, dt);
+
+        std::vector<GameObject*> filtered;
+        sim.filterObjects(player, *objects, count, filtered);
+        GJBaseGameLayer::collisionCheckObjects(player, &filtered,
+            static_cast<int>(filtered.size()), dt);
+    }
+
+    void flipGravity(PlayerObject* player, bool flip, bool noEffects) {
+        if (pib::Simulator::get().isSimPlayer(player) ||
+            (g_aiPlayerLayer && g_aiPlayerLayer->isCompanionPlayer(player))) {
+            player->flipGravity(flip, true);
+            return;
+        }
+        GJBaseGameLayer::flipGravity(player, flip, noEffects);
+    }
+};
+
+class $modify(AIPlayerPhysicsObject, PlayerObject) {
+    void update(float dt) {
+        PlayerObject::update(dt);
+        if (g_aiPlayerLayer && this == g_aiPlayerLayer->m_player1) {
+            pib::Simulator::get().recordTickDelta(dt);
+            g_aiPlayerLayer->onPrimaryPhysicsTick(dt);
+        }
+    }
+
+    void playSpiderDashEffect(CCPoint from, CCPoint to) {
+        if (pib::Simulator::get().isSimPlayer(this)) return;
+        PlayerObject::playSpiderDashEffect(from, to);
+    }
+
+    void incrementJumps() {
+        if (pib::Simulator::get().isSimPlayer(this)) return;
+        PlayerObject::incrementJumps();
+    }
+};
+
+class $modify(AIPlayerPhysicsGameObject, GameObject) {
+    void playShineEffect() {
+        if (pib::Simulator::get().active()) return;
+        GameObject::playShineEffect();
+    }
+};
+
+class $modify(AIPlayerPhysicsEffect, EffectGameObject) {
+    void triggerObject(GJBaseGameLayer* layer, int uniqueID,
+        std::vector<int> const* remapKeys) {
+        if (pib::Simulator::get().active() || g_companionStepActive) return;
+        EffectGameObject::triggerObject(layer, uniqueID, remapKeys);
+    }
 };
 
 $on_mod(Loaded) {
-    log::info("AI Player v1.5.9 loaded. Globed-style dual death isolation and support-aware hazard decisions enabled.");
+    log::info("AI Player v1.6.0 loaded. Runtime physics simulation and independent companion enabled.");
 }
