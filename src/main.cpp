@@ -6,8 +6,8 @@
 
 using namespace geode::prelude;
 
-// AI Player v0.9.1
-// Uses predictive platform-edge detection and isolates companion death handling.
+// AI Player v0.9.2
+// Separates the companion spawn and times gap jumps using estimated jump range.
 class $modify(AIPlayerPlayLayer, PlayLayer) {
     struct Fields {
         bool playForMe = false;
@@ -119,6 +119,10 @@ class $modify(AIPlayerPlayLayer, PlayLayer) {
             toggleDualMode(nullptr, true, m_player1, true);
             m_fields->companionForcedDual = true;
         }
+        // Dual mode initially places both icons at the same coordinates.
+        // Spawn the AI 48 units behind P1 so their hitboxes do not overlap.
+        auto p1pos = m_player1->getPosition();
+        companion->setPosition({p1pos.x - 48.f, p1pos.y});
         companion->setOpacity(230);
         companion->setColor({100, 220, 255});
         m_fields->companionActive = true;
@@ -247,9 +251,10 @@ class $modify(AIPlayerPlayLayer, PlayLayer) {
         }
 
         edgeGap = supportRight - pr.getMaxX();
-        // Start planning well before the edge. A 34px window was too late at
-        // normal GD speeds, especially when the player was already near a gap.
-        if (edgeGap < -10.f || edgeGap > 90.f) return false;
+        // Do not jump merely because a gap is visible far ahead. Jumping at
+        // 90px before the edge can consume most of the airtime before takeoff
+        // reaches the gap, making the Cube land in its middle.
+        if (edgeGap < -3.f || edgeGap > 28.f) return false;
 
         float bestStart = 100000.f;
         for (auto* object : CCArrayExt<GameObject*>(m_objects)) {
@@ -257,10 +262,31 @@ class $modify(AIPlayerPlayLayer, PlayLayer) {
                 static_cast<int>(object->m_objectType) != 0 || object == support)
                 continue;
             const auto r = object->getObjectRect();
-            const float verticalDelta = std::abs(r.getMaxY() - pr.getMinY());
+            const float verticalDelta = r.getMaxY() - pr.getMinY();
             const float gapWidth = r.getMinX() - supportRight;
-            if (verticalDelta > 72.f || gapWidth < 2.f || gapWidth > 170.f)
+            if (verticalDelta < -18.f || verticalDelta > 72.f ||
+                gapWidth < 2.f || gapWidth > 260.f)
                 continue;
+
+            // Estimate how far a normal Cube jump travels before it descends
+            // to the landing platform's height. Reject gaps outside that range.
+            float vy = 10.5f;
+            float flightFrames = 0.f;
+            for (int frame = 1; frame <= 42; ++frame) {
+                vy -= 0.958f;
+                const float dy = 10.5f * frame -
+                    0.958f * static_cast<float>(frame * (frame + 1)) * 0.5f;
+                if (vy < 0.f && dy <= verticalDelta) {
+                    flightFrames = static_cast<float>(frame);
+                    break;
+                }
+            }
+            if (flightFrames <= 0.f) continue;
+            const float jumpReach = std::abs(player->m_playerSpeed) * flightFrames +
+                pr.size.width - 8.f;
+            const float distanceToLanding = r.getMinX() - pr.getMaxX();
+            if (distanceToLanding > jumpReach) continue;
+
             if (r.getMinX() < bestStart) {
                 bestStart = r.getMinX();
                 landingPlatform = object;
@@ -462,5 +488,5 @@ class $modify(AIPlayerPlayLayer, PlayLayer) {
 };
 
 $on_mod(Loaded) {
-    log::info("AI Player v0.9.0 loaded. Live-velocity hazard prediction and corrected death hook enabled.");
+    log::info("AI Player v0.9.2 loaded. Separated companion spawn and range-aware gap timing enabled.");
 }
