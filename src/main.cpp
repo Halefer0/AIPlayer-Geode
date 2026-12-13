@@ -531,31 +531,28 @@ class $modify(AIPlayerPlayLayer, PlayLayer) {
         delayTicks = 0;
         if (!player || !sim) return false;
 
-        // First establish what happens with no input. Then replay the same
-        // real GD physics with a jump at successive 240-Hz ticks. This finds
-        // the latest safe takeoff window instead of assuming the first
-        // detected nearby floor is immediately jumpable.
+        // Copy the proven landing test used by predictive input-buffer mods:
+        // a trajectory is safe only after the ghost has been airborne for at
+        // least 6 physics ticks and then remains grounded for 3 consecutive
+        // ticks. A player that never leaves the floor is also already safe.
+        // This avoids treating a lower, reachable platform as a "fall" merely
+        // because its final Y is below the starting Y.
         pib::SimRequest baseline;
         baseline.source = player;
         baseline.horizon = 120;
-        baseline.stopOnLanding = false;
+        baseline.stopOnLanding = true;
         baseline.stopOnNewOrb = false;
         const auto baseResult = pib::Simulator::get().run(this, sim, baseline);
-        const float baseY = pib::Simulator::get().finalY();
-        const float startY = player->getPositionY();
 
-        const bool baselineDies = baseResult.outcome == pib::SimOutcome::Died;
-        const bool baselineFalls = baseResult.outcome == pib::SimOutcome::Survived &&
-            baseY < startY - 12.f;
-        if (!baselineDies && !baselineFalls) {
-            log::info("[AIPlayer][SIM] no jump needed/uncertain base={} y0={:.1f} yBase={:.1f}",
-                static_cast<int>(baseResult.outcome), startY, baseY);
+        if (baseResult.outcome == pib::SimOutcome::Survived) {
+            log::info("[AIPlayer][SIM] no jump: no-input path is already safe");
             return false;
         }
 
-        // Search in 1-tick increments. A delay is only accepted if the full
-        // branch survives GD's collision solver and the no-input branch does not.
-        // The first surviving branch is the earliest safe response.
+        // Only search delayed takeoffs when the no-input trajectory actually
+        // dies or cannot establish a stable landing. The first candidate that
+        // acts and reaches a stable landing wins; no final-Y comparison or
+        // arbitrary height threshold is used.
         for (int delay = 0; delay <= 24; ++delay) {
             pib::SimRequest candidate;
             candidate.source = player;
@@ -564,31 +561,20 @@ class $modify(AIPlayerPlayLayer, PlayLayer) {
             candidate.evaluatedTick = delay;
             candidate.actWindow = 8;
             candidate.horizon = 120;
-            candidate.stopOnLanding = false;
+            candidate.stopOnLanding = true;
             candidate.stopOnNewOrb = false;
 
             const auto result = pib::Simulator::get().run(this, sim, candidate);
-            const float candidateY = pib::Simulator::get().finalY();
-            const bool trajectoryChanged = candidateY > baseY + 18.f;
-            const bool inputActed = result.acted ||
-                std::abs(candidateY - baseY) > 18.f;
-            const bool preventsDeath = baselineDies &&
-                result.outcome == pib::SimOutcome::Survived;
-            const bool savesFromFall = baselineFalls &&
-                result.outcome == pib::SimOutcome::Survived &&
-                trajectoryChanged && inputActed;
-
-            if (result.outcome == pib::SimOutcome::Survived &&
-                (preventsDeath || savesFromFall)) {
+            if (result.outcome == pib::SimOutcome::Survived && result.acted) {
                 delayTicks = delay;
-                log::info("[AIPlayer][SIM] safe takeoff delay={} base={} jump={} y0={:.1f} yBase={:.1f} yJump={:.1f}",
+                log::info("[AIPlayer][SIM] stable landing found delay={} baseOutcome={} jumpOutcome={}",
                     delay, static_cast<int>(baseResult.outcome),
-                    static_cast<int>(result.outcome), startY, baseY, candidateY);
+                    static_cast<int>(result.outcome));
                 return true;
             }
         }
 
-        log::info("[AIPlayer][SIM] no safe takeoff found in 25 ticks; refusing speculative jump");
+        log::info("[AIPlayer][SIM] no candidate reached a stable landing; refusing jump");
         return false;
     }
 
