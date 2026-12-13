@@ -12,7 +12,7 @@
 
 using namespace geode::prelude;
 
-// AI Player v1.9.0
+// AI Player v2.0.0
 // Branch-isolated runtime collision simulation and an independently ticked companion PlayerObject.
 class AIPlayerPlayLayer;
 static AIPlayerPlayLayer* g_aiPlayerLayer = nullptr;
@@ -539,7 +539,7 @@ class $modify(AIPlayerPlayLayer, PlayLayer) {
         // because its final Y is below the starting Y.
         pib::SimRequest baseline;
         baseline.source = player;
-        baseline.horizon = 120;
+        baseline.horizon = 360;
         baseline.stopOnLanding = true;
         baseline.stopOnNewOrb = false;
         const auto baseResult = pib::Simulator::get().run(this, sim, baseline);
@@ -560,14 +560,21 @@ class $modify(AIPlayerPlayLayer, PlayLayer) {
         // Search delayed takeoffs when GD's no-input trajectory either dies
         // or remains airborne through the horizon without a stable landing.
         // Unsupported-object Unknown outcomes are still rejected above.
+        const float tickSeconds = std::max(0.0001f, pib::Simulator::get().tickDelta() / 60.f);
+        // Match the real 55 ms jump hold. Four simulator ticks were only ~16.7 ms
+        // at 240 Hz and produced a much shorter, physically different jump.
+        const int holdTicks = std::clamp(static_cast<int>(std::ceil(0.055f / tickSeconds)), 1, 32);
+        log::info("[AIPlayer][SIM] baseline={} holdTicks={} tickSeconds={:.5f}",
+            static_cast<int>(baseResult.outcome), holdTicks, tickSeconds);
+
         for (int delay = 0; delay <= 24; ++delay) {
             pib::SimRequest candidate;
             candidate.source = player;
             candidate.inputs.push_back({delay, true});
-            candidate.inputs.push_back({delay + 4, false});
+            candidate.inputs.push_back({delay + holdTicks, false});
             candidate.evaluatedTick = delay;
             candidate.actWindow = 8;
-            candidate.horizon = 120;
+            candidate.horizon = 360;
             candidate.stopOnLanding = true;
             candidate.stopOnNewOrb = false;
 
@@ -581,8 +588,8 @@ class $modify(AIPlayerPlayLayer, PlayLayer) {
             }
         }
 
-        log::info("[AIPlayer][SIM] no candidate reached a stable landing; baselineOutcome={}",
-            static_cast<int>(baseResult.outcome));
+        log::info("[AIPlayer][SIM] no candidate reached a stable landing; baselineOutcome={} holdTicks={}",
+            static_cast<int>(baseResult.outcome), holdTicks);
         return false;
     }
 
@@ -604,7 +611,8 @@ class $modify(AIPlayerPlayLayer, PlayLayer) {
         m_fields->companionEdgeGap = edge;
 
         if (m_fields->pendingCompanionJumpSeconds >= 0.f) {
-            m_fields->pendingCompanionJumpSeconds -= dt;
+            const float frameSeconds = dt / 60.f;
+            m_fields->pendingCompanionJumpSeconds -= frameSeconds;
             if (m_fields->pendingCompanionJumpSeconds <= 0.f) {
                 m_fields->pendingCompanionJumpSeconds = -1.f;
                 if (groundedForDecision(companion)) {
@@ -618,7 +626,7 @@ class $modify(AIPlayerPlayLayer, PlayLayer) {
         }
 
         if (m_fields->companionJumpHeld) {
-            m_fields->companionJumpHoldTimer += dt;
+            m_fields->companionJumpHoldTimer += frameSeconds;
             if (m_fields->companionJumpHoldTimer >= 0.055f) {
                 companion->releaseButton(PlayerButton::Jump);
                 m_fields->companionJumpHeld = false;
@@ -849,5 +857,5 @@ class $modify(AIPlayerPhysicsEffect, EffectGameObject) {
 };
 
 $on_mod(Loaded) {
-    log::info("AI Player v1.9.0 loaded. Fall-aware runtime physics simulation and independent companion enabled.");
+    log::info("AI Player v2.0.0 loaded. Fall-aware runtime physics simulation and independent companion enabled.");
 }
