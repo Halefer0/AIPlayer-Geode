@@ -5,9 +5,9 @@
     },
     "id": "halefer0.ai-player",
     "name": "AI Player",
-    "version": "v1.9.0",
+    "version": "v2.0.0",
     "developer": "Halefer0",
-    "description": "Uses branch-isolated Geometry Dash runtime physics simulation; distinguishes falling trajectories from unsupported-object uncertainty when deciding jumps.",
+    "description": "Uses branch-isolated Geometry Dash runtime physics simulation; uses a 1.5-second runtime prediction horizon and matches the real jump-button hold duration.",
     "settings": {
         "agents-title": {
             "type": "title",
