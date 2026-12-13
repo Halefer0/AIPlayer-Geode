@@ -7,7 +7,7 @@
     "name": "AI Player",
     "version": "v1.5.8",
     "developer": "Halefer0",
-    "description": "Uses Geometry Dash's native second player for Play With Me and improves gap target detection for lower platforms.",
+    "description": "Uses Geometry Dash's native second player for Play With Me and removes the old manual clone physics and ballistic gap predictor.",
     "settings": {
         "agents-title": {
             "type": "title",
