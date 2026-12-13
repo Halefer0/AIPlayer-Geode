@@ -6,8 +6,8 @@
 
 using namespace geode::prelude;
 
-// AI Player v0.6.0
-// Uses vertical hitbox filtering and Geometry Dash's native dual-player physics.
+// AI Player v0.8.0
+// Uses predictive platform-edge detection and isolates companion death handling.
 class $modify(AIPlayerPlayLayer, PlayLayer) {
     struct Fields {
         bool playForMe = false;
@@ -247,7 +247,9 @@ class $modify(AIPlayerPlayLayer, PlayLayer) {
         }
 
         edgeGap = supportRight - pr.getMaxX();
-        if (edgeGap < -2.f || edgeGap > 34.f) return false;
+        // Start planning well before the edge. A 34px window was too late at
+        // normal GD speeds, especially when the player was already near a gap.
+        if (edgeGap < -10.f || edgeGap > 90.f) return false;
 
         float bestStart = 100000.f;
         for (auto* object : CCArrayExt<GameObject*>(m_objects)) {
@@ -257,7 +259,7 @@ class $modify(AIPlayerPlayLayer, PlayLayer) {
             const auto r = object->getObjectRect();
             const float verticalDelta = std::abs(r.getMaxY() - pr.getMinY());
             const float gapWidth = r.getMinX() - supportRight;
-            if (verticalDelta > 64.f || gapWidth < 2.f || gapWidth > 118.f)
+            if (verticalDelta > 72.f || gapWidth < 2.f || gapWidth > 170.f)
                 continue;
             if (r.getMinX() < bestStart) {
                 bestStart = r.getMinX();
@@ -322,13 +324,32 @@ class $modify(AIPlayerPlayLayer, PlayLayer) {
     // In native dual mode GD normally kills both players when either one dies.
     // Keep the human player alive if only the AI companion hits an obstacle.
     void destroyPlayer(PlayerObject* player, GameObject* object) {
-        if (m_fields->playWithMe && player && player == m_player2) {
-            player->playerDestroyed(true);
-            m_fields->companionJumpHeld = false;
-            m_fields->companionActive = false;
-            m_fields->companionFailed = true;
-            log::info("[AIPlayer][COMPANION] Companion died; primary player continues.");
-            return;
+        if (m_fields->playWithMe && m_player2) {
+            // GD's original destroyPlayer always destroys BOTH players while
+            // dual mode is active. Identify the actual victim before calling it.
+            bool companionWasHit = player == m_player2;
+            if (player && player->m_uniqueID == m_player2->m_uniqueID)
+                companionWasHit = true;
+
+            // Some collision paths pass nullptr and rely on m_player1. If the
+            // companion is already dead while the primary is still alive,
+            // treat this as the companion's death rather than a shared death.
+            if (!player && m_player2->m_isDead && m_player1 && !m_player1->m_isDead)
+                companionWasHit = true;
+
+            if (companionWasHit && m_player1 && !m_player1->m_isDead) {
+                // Do not call PlayLayer::destroyPlayer here: its native dual
+                // branch unconditionally calls playerDestroyed on both players.
+                if (!m_player2->m_isDead)
+                    m_player2->playerDestroyed(true);
+                m_player2->releaseButton(static_cast<PlayerButton>(1));
+                m_player2->setVisible(false);
+                m_fields->companionJumpHeld = false;
+                m_fields->companionActive = false;
+                m_fields->companionFailed = true;
+                log::info("[AIPlayer][COMPANION] Isolated companion death; primary remains alive.");
+                return;
+            }
         }
         PlayLayer::destroyPlayer(player, object);
     }
@@ -411,5 +432,5 @@ class $modify(AIPlayerPlayLayer, PlayLayer) {
 };
 
 $on_mod(Loaded) {
-    log::info("AI Player v0.6.0 loaded. Vertical hitbox filtering and native dual-player companion enabled.");
+    log::info("AI Player v0.8.0 loaded. Predictive gap detection and companion death isolation enabled.");
 }
