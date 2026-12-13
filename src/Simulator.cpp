@@ -288,14 +288,24 @@ namespace pib {
                 break;
             }
             if (request.stopOnLanding) {
-                if (!simPlayer->m_isOnGround) {
-                    leftGround = true;
-                    ++airTicks;
+                // m_isOnGround alone is not proof of landing: a side collision
+                // against a nearby platform can leave a misleading grounded
+                // state. Require a real bottom collision on each landing tick.
+                const bool hasBottomContact =
+                    simPlayer->m_collisionLogBottom &&
+                    simPlayer->m_collisionLogBottom->count() > 0;
+                const bool confirmedLanding =
+                    simPlayer->m_isOnGround && hasBottomContact;
+
+                if (!confirmedLanding) {
+                    if (!simPlayer->m_isOnGround || leftGround) {
+                        leftGround = true;
+                        ++airTicks;
+                    }
                     groundTicks = 0;
                 } else if (leftGround && airTicks >= 6) {
                     ++groundTicks;
-                    // Match the predictive-buffer landing rule: require three
-                    // consecutive grounded physics ticks after a real airtime.
+                    // Require three consecutive actual bottom contacts.
                     if (groundTicks >= 3) break;
                 }
             }
