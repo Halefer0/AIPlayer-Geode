@@ -6,8 +6,8 @@
 
 using namespace geode::prelude;
 
-// AI Player v1.3.0
-// Independent companion PlayerObject with its own substep physics and collision pass.
+// AI Player v1.4.0
+// Independent companion simulation with isolated damage handling and landing lookahead.
 class $modify(AIPlayerPlayLayer, PlayLayer) {
     struct Fields {
         bool playForMe = false;
@@ -223,12 +223,12 @@ class $modify(AIPlayerPlayLayer, PlayLayer) {
             p->update(subDt);
             p->updateRotation(subDt);
 
-            // false is the simulation-safe collision path used by predictive
-            // player simulations. The true path routes collision side effects
-            // through the live gameplay lifecycle and can invalidate the clone.
-            (void)checkCollisions(p, subDt, false);
+            // ignoreDamage=true is essential for a simulated player: it reports hazard
+            // contact without calling PlayLayer::destroyPlayer (which kills P1).
+            // We handle the clone's death locally below.
+            const bool collisionDamage = checkCollisions(p, subDt, true) != 0;
 
-            bool hitHazard = false;
+            bool hitHazard = collisionDamage;
             if (m_objects) {
                 const auto pr = p->getObjectRect();
                 for (auto* object : CCArrayExt<GameObject*>(m_objects)) {
@@ -429,6 +429,47 @@ class $modify(AIPlayerPlayLayer, PlayLayer) {
             speed * 2.00f + pr.size.width * 3.0f, 120.f, 240.f);
         if (landingDistance > maxReach) return false;
 
+        // Look one platform ahead before committing to a jump. If the target
+        // landing area contains a spike but a lower solid platform safely
+        // supports that same X position, drop to the lower route instead of
+        // jumping directly into the spike.
+        const auto nextRect = nextPlatform->getObjectRect();
+        bool hazardAtLanding = false;
+        float hazardX = nextRect.getMinX() + 24.f;
+        for (auto* object : CCArrayExt<GameObject*>(m_objects)) {
+            if (!object || object->m_isDisabled || object->m_isGroupDisabled ||
+                !object->isVisible() || !isHazardObject(object)) continue;
+            const auto hr = object->getObjectRect();
+            if (hr.getMaxX() < nextRect.getMinX() - 8.f ||
+                hr.getMinX() > nextRect.getMinX() + 112.f) continue;
+            if (hr.getMaxY() < nextRect.getMaxY() - 12.f ||
+                hr.getMinY() > nextRect.getMaxY() + pr.size.height + 12.f) continue;
+            hazardAtLanding = true;
+            hazardX = (hr.getMinX() + hr.getMaxX()) * 0.5f;
+            break;
+        }
+        if (hazardAtLanding) {
+            bool lowerSafeFloor = false;
+            for (auto* object : CCArrayExt<GameObject*>(m_objects)) {
+                if (!object || object->m_isDisabled || object->m_isGroupDisabled ||
+                    !object->isVisible() || !isSupportObject(object)) continue;
+                const auto r = object->getObjectRect();
+                if (hazardX < r.getMinX() - 1.f || hazardX > r.getMaxX() + 1.f)
+                    continue;
+                const float drop = footY - r.getMaxY();
+                if (drop > 24.f && drop <= 180.f) {
+                    lowerSafeFloor = true;
+                    break;
+                }
+            }
+            if (lowerSafeFloor) return false;
+        }
+
+        // A reachable platform below the current one is a drop, not a gap
+        // that needs a jump. Avoid unnecessary takeoffs toward raised hazards.
+        const float landingHeightDelta = nextRect.getMaxY() - footY;
+        if (landingHeightDelta < -24.f) return false;
+
         landingPlatform = nextPlatform;
         return true;
     }
@@ -464,7 +505,8 @@ class $modify(AIPlayerPlayLayer, PlayLayer) {
         m_fields->companionEdgeGap = platformEdgeGap;
 
         const float trigger = jumpTriggerDistance(obstacle);
-        const bool obstacleJump = companion->m_isOnGround && obstacle &&
+        const bool companionGrounded = companion->m_isOnGround || companion->m_touchingGround;
+        const bool obstacleJump = companionGrounded && obstacle &&
             gap > -6.f && gap <= trigger &&
             obstacle != m_fields->companionLastHazard;
         const bool shouldJump = obstacleJump || gapAhead;
@@ -525,7 +567,8 @@ class $modify(AIPlayerPlayLayer, PlayLayer) {
                 landingPlatform != m_fields->lastGapPlatform;
             m_fields->lastEdgeGap = platformEdgeGap;
             const float trigger = jumpTriggerDistance(hazard);
-            const bool obstacleJump = player->m_isOnGround && hazard &&
+            const bool playerGrounded = player->m_isOnGround || player->m_touchingGround;
+            const bool obstacleJump = playerGrounded && hazard &&
                 gap > -6.f &&
                 gap <= trigger && hazard != m_fields->lastJumpHazard;
             const bool shouldJump = obstacleJump || gapAhead;
@@ -562,5 +605,5 @@ class $modify(AIPlayerPlayLayer, PlayLayer) {
 };
 
 $on_mod(Loaded) {
-    log::info("AI Player v1.3.0 loaded. Wider platform sensing and simulation-safe independent companion physics enabled.");
+    log::info("AI Player v1.4.0 loaded. Companion damage is isolated and jump decisions inspect landing hazards and lower routes.");
 }
