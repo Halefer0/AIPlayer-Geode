@@ -45,6 +45,10 @@ namespace pib {
         // a path that never leaves the ground is also safe. Running out
         // without a confirmed top landing is Fell.
         bool stopOnLanding = false;
+        // When true, keep simulating after confirmed landings until the full
+        // horizon is checked. This prevents accepting an early jump that lands
+        // safely but still collides with the next spike/gap moments later.
+        bool fullHorizon = false;
         // End as Survived when the player reaches an orb it wasn't touching
         // at the start: from there the outcome depends on the next click.
         bool stopOnNewOrb = true;
