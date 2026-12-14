@@ -12,7 +12,7 @@
 
 using namespace geode::prelude;
 
-// AI Player v2.2.1
+// AI Player v2.3.1
 // Branch-isolated runtime collision simulation and an independently ticked companion PlayerObject.
 class AIPlayerPlayLayer;
 static AIPlayerPlayLayer* g_aiPlayerLayer = nullptr;
@@ -545,22 +545,17 @@ class $modify(AIPlayerPlayLayer, PlayLayer) {
         baseline.stopOnNewOrb = false;
         const auto baseResult = pib::Simulator::get().run(this, sim, baseline);
 
-        if (baseResult.outcome != pib::SimOutcome::Died &&
-            baseResult.outcome != pib::SimOutcome::Fell) {
-            // Survived means a stable landing was proven. Unknown means the
-            // simulation touched an unsupported object/trigger. Neither case
-            // authorizes a speculative jump.
-            if (baseResult.outcome == pib::SimOutcome::Survived) {
-                log::info("[AIPlayer][SIM] no jump: no-input path has a stable landing");
-            } else {
-                log::info("[AIPlayer][SIM] no jump: unsupported/unknown interaction; waiting");
-            }
+        if (baseResult.outcome == pib::SimOutcome::Survived) {
+            // The no-input path survived the complete horizon. Do not jump
+            // merely because a candidate can also survive.
+            log::info("[AIPlayer][SIM] no jump: no-input path survived full horizon");
             return false;
         }
 
-        // Search delayed takeoffs when GD's no-input trajectory either dies
-        // or remains airborne through the horizon without a stable landing.
-        // Unsupported-object Unknown outcomes are still rejected above.
+        // Died/Fell means a jump is needed. Unknown is not proof of safety:
+        // still test candidate jumps, because a candidate may clear the
+        // immediate hazard and reach a confirmed landing before that unknown
+        // interaction becomes relevant. Candidate branches stop at landing.
         const float tickSeconds = std::max(0.0001f, pib::Simulator::get().tickDelta() / 60.f);
         // Match the real 55 ms jump hold. Four simulator ticks were only ~16.7 ms
         // at 240 Hz and produced a much shorter, physically different jump.
@@ -572,6 +567,9 @@ class $modify(AIPlayerPlayLayer, PlayLayer) {
 
         int actedCandidates = 0;
         int survivedCandidates = 0;
+        int unknownCandidates = 0;
+        int diedCandidates = 0;
+        int fellCandidates = 0;
         for (int delay = 0; delay <= 24; ++delay) {
             pib::SimRequest candidate;
             candidate.source = player;
@@ -581,12 +579,17 @@ class $modify(AIPlayerPlayLayer, PlayLayer) {
             candidate.actWindow = 8;
             candidate.horizon = 240;
             candidate.stopOnLanding = true;
-            candidate.fullHorizon = true;
+            // Evaluate the maneuver itself, not unrelated hazards after landing.
+            // The baseline above still checks the entire 240-tick horizon.
+            candidate.fullHorizon = false;
             candidate.stopOnNewOrb = false;
 
             const auto result = pib::Simulator::get().run(this, sim, candidate);
             if (result.acted) ++actedCandidates;
             if (result.outcome == pib::SimOutcome::Survived) ++survivedCandidates;
+            else if (result.outcome == pib::SimOutcome::Unknown) ++unknownCandidates;
+            else if (result.outcome == pib::SimOutcome::Died) ++diedCandidates;
+            else if (result.outcome == pib::SimOutcome::Fell) ++fellCandidates;
             if (result.outcome == pib::SimOutcome::Survived && result.acted) {
                 delayTicks = delay;
                 log::info("[AIPlayer][SIM] ACCEPT delay={} outcome={} acted={} end=({:.2f},{:.2f})",
@@ -596,8 +599,9 @@ class $modify(AIPlayerPlayLayer, PlayLayer) {
             }
         }
 
-        log::warn("[AIPlayer][SIM] REJECT all candidates: baseline={} actedCandidates={}/25 survivedCandidates={}/25",
-            static_cast<int>(baseResult.outcome), actedCandidates, survivedCandidates);
+        log::warn("[AIPlayer][SIM] REJECT candidates: baseline={} acted={}/25 survived={}/25 unknown={} died={} fell={}",
+            static_cast<int>(baseResult.outcome), actedCandidates, survivedCandidates,
+            unknownCandidates, diedCandidates, fellCandidates);
         return false;
     }
 
@@ -867,5 +871,5 @@ class $modify(AIPlayerPhysicsEffect, EffectGameObject) {
 };
 
 $on_mod(Loaded) {
-    log::info("AI Player v2.2.1 loaded. Confirmed top-contact landing and one-jump-per-target companion control enabled.");
+    log::info("AI Player v2.3.1 loaded. Candidate jumps are evaluated through first stable landing; Unknown baseline still triggers candidate search.");
 }
