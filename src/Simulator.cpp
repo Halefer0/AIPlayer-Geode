@@ -189,15 +189,13 @@ namespace pib {
         p->m_lastCollisionRight = -1;
 
         p->updateInternalActions(dt);
+        // Match Afterflow's proven ghost tick order: player physics and rotation
+        // advance first, then the real GD collision pipeline resolves contacts.
         p->update(dt);
-        m_layer->checkCollisions(p, dt, false);
-
-        // GD keeps the previous rotation and position in these two fields
-        // (named m_unkUnused3 / m_shipRotation in the bindings); collision
-        // checks on the next tick read them.
-        p->m_unkUnused3 = p->getRotation();
         p->updateRotation(dt);
+        p->m_unkUnused3 = p->getRotation();
         p->m_shipRotation = p->getPosition();
+        m_layer->checkCollisions(p, dt, false);
     }
 
     SimResult Simulator::run(GJBaseGameLayer* layer, PlayerObject* simPlayer, SimRequest const& request) {
@@ -310,7 +308,15 @@ namespace pib {
                 } else if (leftGround && airTicks >= 6) {
                     ++groundTicks;
                     // Require three consecutive actual bottom contacts.
-                    if (groundTicks >= 3) break;
+                    if (groundTicks >= 3) {
+                        if (!request.fullHorizon) break;
+                        // A stable landing is a checkpoint, not the end of the
+                        // prediction. Continue so a later hazard in this horizon
+                        // can still reject the candidate timing.
+                        leftGround = false;
+                        airTicks = 0;
+                        groundTicks = 0;
+                    }
                 }
             }
         }
