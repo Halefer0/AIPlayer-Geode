@@ -5,9 +5,9 @@
     },
     "id": "halefer0.ai-player",
     "name": "AI Player",
-    "version": "v2.3.0",
+    "version": "v2.3.1",
     "developer": "Halefer0",
-    "description": "Uses confirmed GD bottom-contact landing and correctly timed, one-jump-per-target companion control.",
+    "description": "Searches candidate jumps when the no-input path fails or is uncertain, validating each jump through its first stable landing.",
     "settings": {
         "agents-title": {
             "type": "title",
