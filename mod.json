@@ -5,9 +5,9 @@
     },
     "id": "halefer0.ai-player",
     "name": "AI Player",
-    "version": "v2.3.1",
+    "version": "v2.4.0",
     "developer": "Halefer0",
-    "description": "Searches candidate jumps when the no-input path fails or is uncertain, validating each jump through its first stable landing.",
+    "description": "Uses real Geometry Dash physics simulation for decisions and delivers queued jumps on exact physics ticks instead of frame-rate timers.",
     "settings": {
         "agents-title": {
             "type": "title",
