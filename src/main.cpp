@@ -12,7 +12,7 @@
 
 using namespace geode::prelude;
 
-// AI Player v2.3.1
+// AI Player v2.4.0
 // Branch-isolated runtime collision simulation and an independently ticked companion PlayerObject.
 class AIPlayerPlayLayer;
 static AIPlayerPlayLayer* g_aiPlayerLayer = nullptr;
@@ -56,10 +56,10 @@ class $modify(AIPlayerPlayLayer, PlayLayer) {
         float companionJumpHoldTimer = 0.f;
         float jumpHoldTarget = 0.08f;
         float companionJumpHoldTarget = 0.08f;
-        float pendingMainJumpSeconds = -1.f;
+        int pendingMainJumpTicks = -1;
         float pendingCompanionJumpSeconds = -1.f;
-        int pendingMainJumpDelayTicks = 0;
         int pendingCompanionJumpDelayTicks = 0;
+        int mainJumpHoldTicks = 0;
         GameObject* lastGapPlatform = nullptr;
         GameObject* companionLastGapPlatform = nullptr;
         AIPlayerPlayLayer* owner = nullptr;
@@ -152,6 +152,8 @@ class $modify(AIPlayerPlayLayer, PlayLayer) {
             m_fields->jumpHeld = false;
         }
         m_fields->jumpHoldTimer = 0.f;
+        m_fields->mainJumpHoldTicks = 0;
+        m_fields->pendingMainJumpTicks = -1;
         m_fields->jumpHoldTarget = 0.08f;
     }
 
@@ -743,33 +745,17 @@ class $modify(AIPlayerPlayLayer, PlayLayer) {
             float edge = -1.f;
             m_fields->lastEdgeGap = edge;
 
-            if (m_fields->pendingMainJumpSeconds >= 0.f) {
-                m_fields->pendingMainJumpSeconds -= dt;
-                if (m_fields->pendingMainJumpSeconds <= 0.f) {
-                    m_fields->pendingMainJumpSeconds = -1.f;
-                    if (groundedForDecision(player)) {
-                        handleButton(true, 1, true);
-                        m_fields->jumpHeld = true;
-                        m_fields->jumpHoldTimer = 0.f;
-                        ++m_fields->decisions;
-                        log::info("[AIPlayer][DECISION] delayed simulated jump executed");
-                    }
-                }
-            }
-
-            if (m_fields->jumpHeld) {
-                m_fields->jumpHoldTimer += dt;
-                if (m_fields->jumpHoldTimer >= 0.055f) releaseJump();
-            } else if (m_fields->pendingMainJumpSeconds < 0.f) {
+            // Jump timing is consumed by onPrimaryPhysicsTick(), not this
+            // frame-rate scheduler. A 240 Hz delay must never be rounded to
+            // the next 60 Hz Cocos callback.
+            if (!m_fields->jumpHeld && m_fields->pendingMainJumpTicks < 0) {
                 if (groundedForDecision(player) &&
                     m_fields->simulationCooldown <= 0.f) {
                     m_fields->simulationCooldown = 0.20f;
                     int delayTicks = 0;
                     if (simulationRecommendsJump(player, delayTicks)) {
-                        m_fields->pendingMainJumpDelayTicks = delayTicks;
-                        m_fields->pendingMainJumpSeconds =
-                            static_cast<float>(delayTicks) * pib::Simulator::get().tickDelta() / 60.f;
-                        log::info("[AIPlayer][DECISION] Runtime simulation Choice=JUMP delay={} (full-path survival)",
+                        m_fields->pendingMainJumpTicks = delayTicks;
+                        log::info("[AIPlayer][DECISION] Runtime simulation Choice=JUMP delay={} physics ticks",
                             delayTicks);
                     }
                 }
@@ -787,6 +773,36 @@ class $modify(AIPlayerPlayLayer, PlayLayer) {
     // Called immediately after the primary player's physics update, preserving
     // the game's own tick cadence for the independent companion.
     void onPrimaryPhysicsTick(float dt) {
+        // Deliver the main player's queued jump on the actual GD physics tick.
+        // The old seconds-based Cocos timer quantized 1..3 tick delays into a
+        // whole rendered frame and frequently missed the takeoff window.
+        auto player = m_player1;
+        if (m_fields->playForMe && player && !player->m_isDead) {
+            if (m_fields->pendingMainJumpTicks >= 0) {
+                if (m_fields->pendingMainJumpTicks > 0) {
+                    --m_fields->pendingMainJumpTicks;
+                } else {
+                    m_fields->pendingMainJumpTicks = -1;
+                    if (groundedForDecision(player)) {
+                        handleButton(true, 1, true);
+                        m_fields->jumpHeld = true;
+                        m_fields->mainJumpHoldTicks = 0;
+                        ++m_fields->decisions;
+                        log::info("[AIPlayer][DECISION] physics-tick jump executed");
+                    } else {
+                        log::warn("[AIPlayer][DECISION] queued jump expired: player was no longer grounded");
+                    }
+                }
+            }
+
+            if (m_fields->jumpHeld) {
+                ++m_fields->mainJumpHoldTicks;
+                const float tickSeconds = std::max(0.0001f, dt / 60.f);
+                const int requiredTicks = std::max(1,
+                    static_cast<int>(std::ceil(0.055f / tickSeconds)));
+                if (m_fields->mainJumpHoldTicks >= requiredTicks) releaseJump();
+            }
+        }
         if (m_fields->playWithMe) tickCompanion(dt);
     }
 
@@ -871,5 +887,5 @@ class $modify(AIPlayerPhysicsEffect, EffectGameObject) {
 };
 
 $on_mod(Loaded) {
-    log::info("AI Player v2.3.1 loaded. Candidate jumps are evaluated through first stable landing; Unknown baseline still triggers candidate search.");
+    log::info("AI Player v2.4.0 loaded. Jump commands are scheduled and held on real physics ticks.");
 }
