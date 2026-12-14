@@ -539,8 +539,9 @@ class $modify(AIPlayerPlayLayer, PlayLayer) {
         // because its final Y is below the starting Y.
         pib::SimRequest baseline;
         baseline.source = player;
-        baseline.horizon = 360;
+        baseline.horizon = 240;
         baseline.stopOnLanding = true;
+        baseline.fullHorizon = true;
         baseline.stopOnNewOrb = false;
         const auto baseResult = pib::Simulator::get().run(this, sim, baseline);
 
@@ -578,8 +579,9 @@ class $modify(AIPlayerPlayLayer, PlayLayer) {
             candidate.inputs.push_back({delay + holdTicks, false});
             candidate.evaluatedTick = delay;
             candidate.actWindow = 8;
-            candidate.horizon = 360;
+            candidate.horizon = 240;
             candidate.stopOnLanding = true;
+            candidate.fullHorizon = true;
             candidate.stopOnNewOrb = false;
 
             const auto result = pib::Simulator::get().run(this, sim, candidate);
@@ -608,12 +610,11 @@ class $modify(AIPlayerPlayLayer, PlayLayer) {
         auto companion = getCompanion();
         if (!companion || companion->m_isDead || !isCube(companion)) return;
 
-        float gap = -1.f;
-        auto obstacle = findNearestObstacle(companion, gap);
-        GameObject* landing = nullptr;
-        GameObject* takeoff = nullptr;
-        float edge = -1.f;
-        const bool gapAhead = findGapAhead(companion, landing, takeoff, edge);
+        // Decision is made exclusively by the ghost-player simulation.
+        // Do not gate it on manually detected spikes/platform edges: those
+        // geometric filters were the source of missed hazards and gaps.
+        const float gap = -1.f;
+        const float edge = -1.f;
         m_fields->companionEdgeGap = edge;
         // updateCompanion is called by the Cocos scheduler, whose dt is
         // already seconds. Do not divide by 60: that kept Jump held ~60x too long.
@@ -646,30 +647,20 @@ class $modify(AIPlayerPlayLayer, PlayLayer) {
             return;
         }
 
-        const bool candidate = gapAhead || (obstacle && gap >= -6.f && gap <= 110.f);
         const bool grounded = groundedForDecision(companion);
-        // Consume one jump decision per target. Otherwise the same object
-        // remains eligible after landing and causes repeated jumps on safe ground.
-        const bool sameHandledTarget = obstacle
-            ? obstacle == m_fields->companionLastHazard
-            : (gapAhead && takeoff == m_fields->companionLastGapPlatform);
-        if (grounded && !candidate) {
-            m_fields->companionLastHazard = nullptr;
-            m_fields->companionLastGapPlatform = nullptr;
-        }
-        if (!candidate || sameHandledTarget || !grounded ||
-            m_fields->simulationCooldown > 0.f) return;
+        if (!grounded || m_fields->simulationCooldown > 0.f) return;
 
-        m_fields->simulationCooldown = 0.075f;
+        // The simulator checks the entire near-future path, so every spike
+        // and gap is evaluated by actual GD physics rather than object-distance
+        // heuristics. Throttle idle checks to keep mobile performance stable.
+        m_fields->simulationCooldown = 0.20f;
         int delayTicks = 0;
         if (simulationRecommendsJump(companion, delayTicks)) {
             m_fields->pendingCompanionJumpDelayTicks = delayTicks;
             m_fields->pendingCompanionJumpSeconds =
                 static_cast<float>(delayTicks) * pib::Simulator::get().tickDelta() / 60.f;
-            m_fields->companionLastHazard = obstacle;
-            m_fields->companionLastGapPlatform = (!obstacle && gapAhead) ? takeoff : nullptr;
-            log::info("[AIPlayer][COMPANION] SIMULATION Choice=JUMP delay={} gap={:.1f} edge={:.1f}",
-                delayTicks, gap, edge);
+            log::info("[AIPlayer][COMPANION] SIMULATION Choice=JUMP delay={} (full-path survival)",
+                delayTicks);
         }
     }
 
@@ -746,7 +737,6 @@ class $modify(AIPlayerPlayLayer, PlayLayer) {
             GameObject* landing = nullptr;
             GameObject* takeoff = nullptr;
             float edge = -1.f;
-            const bool gapAhead = findGapAhead(player, landing, takeoff, edge);
             m_fields->lastEdgeGap = edge;
 
             if (m_fields->pendingMainJumpSeconds >= 0.f) {
@@ -767,17 +757,16 @@ class $modify(AIPlayerPlayLayer, PlayLayer) {
                 m_fields->jumpHoldTimer += dt;
                 if (m_fields->jumpHoldTimer >= 0.055f) releaseJump();
             } else if (m_fields->pendingMainJumpSeconds < 0.f) {
-                const bool candidate = gapAhead || (obstacle && gap >= -6.f && gap <= 110.f);
-                if (candidate && groundedForDecision(player) &&
+                if (groundedForDecision(player) &&
                     m_fields->simulationCooldown <= 0.f) {
-                    m_fields->simulationCooldown = 0.075f;
+                    m_fields->simulationCooldown = 0.20f;
                     int delayTicks = 0;
                     if (simulationRecommendsJump(player, delayTicks)) {
                         m_fields->pendingMainJumpDelayTicks = delayTicks;
                         m_fields->pendingMainJumpSeconds =
                             static_cast<float>(delayTicks) * pib::Simulator::get().tickDelta() / 60.f;
-                        log::info("[AIPlayer][DECISION] Runtime simulation Choice=JUMP delay={} gap={:.1f} edge={:.1f}",
-                            delayTicks, gap, edge);
+                        log::info("[AIPlayer][DECISION] Runtime simulation Choice=JUMP delay={} (full-path survival)",
+                            delayTicks);
                     }
                 }
             }
