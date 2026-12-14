@@ -778,6 +778,7 @@ class $modify(AIPlayerPlayLayer, PlayLayer) {
         // whole rendered frame and frequently missed the takeoff window.
         auto player = m_player1;
         if (m_fields->playForMe && player && !player->m_isDead) {
+            bool startedJumpThisTick = false;
             if (m_fields->pendingMainJumpTicks >= 0) {
                 if (m_fields->pendingMainJumpTicks > 0) {
                     --m_fields->pendingMainJumpTicks;
@@ -787,6 +788,7 @@ class $modify(AIPlayerPlayLayer, PlayLayer) {
                         handleButton(true, 1, true);
                         m_fields->jumpHeld = true;
                         m_fields->mainJumpHoldTicks = 0;
+                        startedJumpThisTick = true;
                         ++m_fields->decisions;
                         log::info("[AIPlayer][DECISION] physics-tick jump executed");
                     } else {
@@ -795,7 +797,7 @@ class $modify(AIPlayerPlayLayer, PlayLayer) {
                 }
             }
 
-            if (m_fields->jumpHeld) {
+            if (m_fields->jumpHeld && !startedJumpThisTick) {
                 ++m_fields->mainJumpHoldTicks;
                 const float tickSeconds = std::max(0.0001f, dt / 60.f);
                 const int requiredTicks = std::max(1,
